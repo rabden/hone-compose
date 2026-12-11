@@ -14,7 +14,7 @@ import {
   isCurrentTextTransaction,
   isValidTextTransaction,
   normalizeReplacementText,
-  verifyTextReplacement,
+  replacementLanded,
   type TextTransaction,
 } from "./transaction-text";
 
@@ -86,9 +86,9 @@ async function verifyRenderedText(read: () => string, tx: TextTransaction): Prom
     await delay();
     const after = read();
     if (after !== tx.beforeText) {
-      if (!verifyTextReplacement(tx, after)) return false;
+      if (!replacementLanded(tx, after)) return false;
       await delay();
-      return verifyTextReplacement(tx, read());
+      return replacementLanded(tx, read());
     }
   } while (performance.now() - startedAt < 650);
   return false;
@@ -141,9 +141,21 @@ function getStaticTargetRange(
   }
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function pastePlainText(root: HTMLElement, text: string): void {
   const dt = new DataTransfer();
   dt.setData("text/plain", text);
+  dt.setData(
+    "text/html",
+    text.split("\n").map((line) => `<div>${line ? escapeHtml(line) : "<br>"}</div>`).join(""),
+  );
   root.dispatchEvent(new ClipboardEvent("paste", {
     bubbles: true,
     cancelable: true,

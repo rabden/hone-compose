@@ -15,6 +15,14 @@ export function normalizeReplacementText(text: string): string {
   return text.replace(/\r\n?/g, "\n");
 }
 
+/** Editors disagree on blank lines and a trailing caret newline — not on words. */
+export function normalizeEditorText(text: string): string {
+  return normalizeReplacementText(text)
+    .replace(/\u00a0/g, " ")
+    .replace(/\n{2,}/g, "\n")
+    .replace(/\n+$/g, "");
+}
+
 export function locateTextSpan(
   currentText: string,
   start: number,
@@ -65,16 +73,32 @@ export function verifyTextReplacement(tx: TextTransaction, text: string): boolea
     text === expectedTextAfterReplace(tx);
 }
 
-function collapseBlankLines(text: string): string {
-  return text.replace(/\n{2,}/g, "\n");
-}
-
 /**
- * The splice landed, including when the editor kept one break where the
- * replacement had a blank line. Paragraph text itself must still match.
+ * The splice landed, including when the editor collapsed blank lines or dropped a
+ * trailing caret newline. Paragraph content itself must still match.
  */
 export function replacementLanded(tx: TextTransaction, text: string): boolean {
   if (!isValidTextTransaction(tx) || text === tx.beforeText) return false;
   const expected = expectedTextAfterReplace(tx);
-  return text === expected || collapseBlankLines(text) === collapseBlankLines(expected);
+  if (text === expected) return true;
+  if (normalizeEditorText(text) === normalizeEditorText(expected)) return true;
+
+  // Whole-field replace: some hosts append a final empty block after paste.
+  if (tx.start === 0 && tx.end === tx.beforeText.length) {
+    const trimmed = text.replace(/\n+$/g, "");
+    const expectedTrimmed = expected.replace(/\n+$/g, "");
+    if (trimmed === expectedTrimmed) return true;
+    if (normalizeEditorText(trimmed) === normalizeEditorText(expectedTrimmed)) return true;
+  }
+  return false;
+}
+
+/** Probe used when the host rewrites newlines but keeps the prose. */
+export function replacementLooksApplied(tx: TextTransaction, text: string): boolean {
+  if (replacementLanded(tx, text)) return true;
+  if (!isValidTextTransaction(tx) || text === tx.beforeText) return false;
+  const probe = tx.replacement.trim().slice(0, Math.min(48, tx.replacement.trim().length));
+  if (!probe) return text.length < tx.beforeText.length;
+  const old = tx.expectedSlice.trim();
+  return text.includes(probe) && (!old || old === probe || !text.includes(old));
 }

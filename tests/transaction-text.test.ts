@@ -5,8 +5,10 @@ import {
   isCurrentTextTransaction,
   isValidTextTransaction,
   locateTextSpan,
+  normalizeEditorText,
   normalizeReplacementText,
   replacementLanded,
+  replacementLooksApplied,
   verifyTextReplacement,
   type TextTransaction,
 } from "../src/content/transaction-text.ts";
@@ -108,6 +110,15 @@ test("collapsed blank lines still count as a landed replacement", () => {
   assert.equal(replacementLanded(tx, "first\nsecond"), false);
   assert.equal(replacementLanded(tx, "before"), false);
   assert.equal(verifyTextReplacement(tx, "first\nsecond\nthird"), false);
+});
+
+test("trailing caret newlines and nbsp normalize for landed checks", () => {
+  const tx = transaction("old", 0, 3, "Alpha\n\nBeta");
+  assert.equal(replacementLanded(tx, "Alpha\n\nBeta\n"), true);
+  assert.equal(replacementLanded(tx, "Alpha\nBeta\n"), true);
+  assert.equal(normalizeEditorText("A\u00a0B\n\nC\n"), "A B\nC");
+  assert.equal(replacementLooksApplied(tx, "Alpha\nBeta"), true);
+  assert.equal(replacementLooksApplied(tx, "old"), false);
 });
 
 test("single-space deletion requires exactly that deletion", () => {
