@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hone platform editor fixtures</title>
+  <style>
+    body { font: 16px/1.5 system-ui; margin: 32px; }
+    [contenteditable], textarea { display: block; width: 640px; min-height: 100px; border: 1px solid #888; padding: 12px; margin: 12px 0 24px; }
+  </style>
+</head>
+<body>
+  <h1>Platform editor fixtures</h1>
+  <p>Load the built extension against this page to smoke-test multi-paragraph replaces.</p>
+
+  <h2>Gmail-like</h2>
+  <div id="gmail" g_editable="true" contenteditable="true" role="textbox" aria-label="Message Body">
+    <div>first paragraph</div>
+    <div>second paragraph</div>
+  </div>
+
+  <h2>Quill / Slack-like</h2>
+  <div id="quill" class="ql-editor" contenteditable="true" data-qa="message_input">
+    <p>first paragraph</p>
+    <p>second paragraph</p>
+  </div>
+
+  <h2>Notion-like</h2>
+  <div id="notion" contenteditable="true" data-content-editable-leaf="true">
+    <div>first paragraph</div>
+    <div>second paragraph</div>
+  </div>
+
+  <h2>Draft.js-like</h2>
+  <div class="DraftEditor-root">
+    <div class="DraftEditor-editorContainer">
+      <div contenteditable="true" class="public-DraftEditor-content" role="textbox">
+        <div data-contents="true">
+          <div data-block="true"><div class="public-DraftStyleDefault-block"><span>first paragraph</span></div></div>
+          <div data-block="true"><div class="public-DraftStyleDefault-block"><span>second paragraph</span></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h2>Native textarea</h2>
+  <textarea id="native">first paragraph
+second paragraph</textarea>
+</body>
+</html>

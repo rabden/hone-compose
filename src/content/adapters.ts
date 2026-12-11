@@ -8,7 +8,13 @@ import {
   offsetFromDomPoint,
   setDomSelectionByOffsets,
 } from "./plain-text-dom";
-import { isXHost, resolveEditorRoot } from "./editor-detection";
+import {
+  isGoogleDocsEventTargetIframe,
+  isGoogleDocsHost,
+  isXHost,
+  resolveEditorRoot,
+  resolveGoogleDocsEventTarget,
+} from "./editor-detection";
 import { isSensitiveField } from "./sensitive-fields";
 import {
   notifyEditorChange,
@@ -77,7 +83,7 @@ export interface EditableAdapter {
     end: number,
     replacement: string,
     options?: ReplaceRangeOptions,
-  ): Promise<boolean | TransactionResult>;
+  ): Promise<TransactionResult>;
 
   /**
    * Get the bounding rect of the selected text or cursor position
@@ -216,20 +222,21 @@ export class NativeInputAdapter implements EditableAdapter {
     end: number,
     replacement: string,
     options?: ReplaceRangeOptions,
-  ): Promise<boolean> {
-    if (activeNativeInputs.has(this.element)) return false;
+  ): Promise<TransactionResult> {
+    const fail = { committed: false, confidence: 0, suggestClipboardPaste: true };
+    if (activeNativeInputs.has(this.element)) return fail;
     replacement = normalizeReplacementText(replacement);
-    if (this.element instanceof HTMLInputElement && replacement.includes("\n")) return false;
+    if (this.element instanceof HTMLInputElement && replacement.includes("\n")) return fail;
     const full = this.element.value;
     const located = locateTextSpan(full, start, end, options?.expectedText, options?.fieldSnapshot);
-    if (!located) return false;
+    if (!located) return fail;
     const tx: TextTransaction = {
       beforeText: full,
       ...located,
       replacement,
       expectedSlice: full.slice(located.start, located.end),
     };
-    if (!isCurrentTextTransaction(tx, full)) return false;
+    if (!isCurrentTextTransaction(tx, full)) return fail;
 
     activeNativeInputs.add(this.element);
     let changed = false;
@@ -242,7 +249,7 @@ export class NativeInputAdapter implements EditableAdapter {
     try {
       this.element.focus();
       this.element.setSelectionRange(tx.start, tx.end);
-      if (!this.selectionMatches(tx)) return false;
+      if (!this.selectionMatches(tx)) return fail;
       try {
         if (replacement.length > 0) document.execCommand("insertText", false, replacement);
         else document.execCommand("delete");
@@ -252,13 +259,20 @@ export class NativeInputAdapter implements EditableAdapter {
       trackChange();
       if (await this.verifyValue(tx)) {
         this.element.dispatchEvent(new Event("change", { bubbles: true }));
-        return await this.verifyValue(tx);
+        if (await this.verifyValue(tx)) {
+          return { committed: true, confidence: 0.95, suggestClipboardPaste: false };
+        }
       }
-      if (changed || events.some((event) => event.defaultPrevented) || !this.selectionMatches(tx)) return false;
+      if (changed || events.some((event) => event.defaultPrevented) || !this.selectionMatches(tx)) {
+        return fail;
+      }
       // This is the only setter fallback; a timed-out bridge must not be retried.
-      return await this.commitViaMainWorld(tx);
+      const ok = await this.commitViaMainWorld(tx);
+      return ok
+        ? { committed: true, confidence: 0.85, suggestClipboardPaste: false }
+        : fail;
     } catch {
-      return false;
+      return fail;
     } finally {
       this.element.removeEventListener("input", trackChange, true);
       this.element.removeEventListener("change", trackChange, true);
@@ -799,6 +813,16 @@ export class TwitterAdapter extends ContentEditableAdapter {}
 export class DraftJSAdapter extends ContentEditableAdapter {}
 
 /**
+ * Google Docs: edits go through the text-event-target iframe body.
+ * The canvas is visual-only; keep the adapter pointed at that body.
+ */
+export class GoogleDocsAdapter extends ContentEditableAdapter {
+  constructor(element: HTMLElement) {
+    super(element);
+  }
+}
+
+/**
  * Detect and create the appropriate adapter for an element
  * @param element - The element to adapt
  * @returns An EditableAdapter instance, or null if not adaptable
@@ -809,6 +833,12 @@ export function createAdapter(element: Element | null): EditableAdapter | null {
   // Secrets never leave the page: Hone must not adapt password, payment,
   // or one-time-code fields (dot, menu, and shortcuts stay fully disabled).
   if (isSensitiveField(element)) return null;
+
+  // Google Docs: focus is usually the iframe element in the parent frame.
+  if (isGoogleDocsHost() || isGoogleDocsEventTargetIframe(element)) {
+    const docsRoot = resolveGoogleDocsEventTarget();
+    if (docsRoot) return new GoogleDocsAdapter(docsRoot);
+  }
 
   // Native input/textarea
   const tag = element.tagName.toLowerCase();
@@ -916,9 +946,9 @@ export function resolveActiveContext(): ActiveContext | null {
     }
   }
 
-  // 2 — Focused editable element
+  // 2 — Focused editable element (includes Google Docs iframe focus)
   const active = document.activeElement;
-  if (active && isEditableElement(active)) {
+  if (active && (isEditableElement(active) || isGoogleDocsEventTargetIframe(active) || isGoogleDocsHost())) {
     const adapter = createAdapter(active);
     if (adapter) {
       const selection = adapter.getSelection();
