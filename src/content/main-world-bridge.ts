@@ -521,3 +521,41 @@ window.addEventListener("message", async (event) => {
     reply(success, mutated || read() !== tx.beforeText);
   }
 });
+
+/**
+ * Editors with their own undo manager that does not watch native input (TinyMCE)
+ * need a checkpoint around our edit; otherwise the user's last typing run and our
+ * replacement collapse into one undo step and Ctrl+Z eats their own text too.
+ */
+type TinyEditor = { getBody(): HTMLElement; undoManager?: { add(): unknown } };
+type TinyGlobal = { get(): TinyEditor[] };
+
+function findTinyEditor(root: HTMLElement): TinyEditor | null {
+  const tiny = (window as unknown as { tinymce?: TinyGlobal }).tinymce;
+  if (!tiny || typeof tiny.get !== "function") return null;
+  try {
+    return tiny.get().find((editor) => {
+      try { return editor.getBody() === root || editor.getBody()?.contains(root); } catch { return false; }
+    }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+window.addEventListener("message", (event) => {
+  const data = event.data;
+  if (event.source !== window || data?.type !== "HONE_UNDO_CHECKPOINT" ||
+      typeof data.requestId !== "string" || typeof data.targetId !== "string") return;
+  const element = findTarget(data.targetId);
+  let success = false;
+  if (element) {
+    const editor = findTinyEditor(element);
+    try {
+      editor?.undoManager?.add();
+      success = !!editor?.undoManager;
+    } catch {
+      success = false;
+    }
+  }
+  window.postMessage({ type: "HONE_UNDO_CHECKPOINT_RESULT", requestId: data.requestId, success }, "*");
+});

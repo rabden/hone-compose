@@ -216,7 +216,7 @@ const beforeInputReplace: Strategy = {
     const event = new ctx.win.InputEvent("beforeinput", removing
       ? { bubbles: true, cancelable: true, composed: true, inputType: "deleteContentBackward" }
       : { bubbles: true, cancelable: true, composed: true, inputType: "insertReplacementText", data: ctx.replacement });
-    ctx.root.dispatchEvent(event);
+    editingHost(ctx).dispatchEvent(event);
     const claimed = event.defaultPrevented;
     // A synthetic beforeinput has no default action: if nobody claimed it and nothing
     // moved within a couple of frames, the editor ignores it.
@@ -238,7 +238,7 @@ const beforeInputSequence: Strategy = {
       const ev = new ctx.win.InputEvent("beforeinput", {
         bubbles: true, cancelable: true, composed: true, inputType, ...(data !== undefined ? { data } : {}),
       });
-      ctx.root.dispatchEvent(ev);
+      editingHost(ctx).dispatchEvent(ev);
       return ev.defaultPrevented;
     };
     let claimed = true;
@@ -256,6 +256,25 @@ const beforeInputSequence: Strategy = {
     return { state, claimed, native: false };
   },
 };
+
+/**
+ * Where the browser itself would fire input/clipboard events: the innermost editing
+ * host around the selection start. Block editors (Gutenberg, some Notion-likes) nest a
+ * contenteditable per block inside a contenteditable canvas and listen on the block.
+ */
+function editingHost(ctx: Ctx): HTMLElement {
+  try {
+    const range = readEditorRange(ctx.root);
+    let node: Node | null = range?.startContainer ?? null;
+    if (node && node.nodeType !== 1) node = node.parentNode;
+    const el = node as HTMLElement | null;
+    const host = el?.closest?.('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]') as HTMLElement | null;
+    if (host && host !== ctx.root && ctx.root.contains(host)) return host;
+  } catch {
+    // fall through
+  }
+  return ctx.root;
+}
 
 /** Native editing command: trusted DOM edit + native undo stack (Ctrl+Z works). */
 const execInsert: Strategy = {
@@ -287,7 +306,7 @@ const pasteEvent: Strategy = {
     const dt = new ctx.win.DataTransfer();
     dt.setData("text/plain", ctx.replacement);
     const event = new ctx.win.ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
-    ctx.root.dispatchEvent(event);
+    editingHost(ctx).dispatchEvent(event);
     const claimed = event.defaultPrevented;
     const state = await settle(ctx, claimed ? 900 : 60);
     return { state, claimed, native: false };
@@ -328,6 +347,26 @@ function mainWorldStrategy(type: string): Strategy {
   };
 }
 
+/** Ask the page's editor (TinyMCE) to close its undo level; no-op elsewhere. */
+async function undoCheckpoint(ctx: Ctx): Promise<void> {
+  const targetId = markTarget(ctx.root);
+  const requestId = crypto.randomUUID();
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      window.removeEventListener("message", onResult);
+      resolve();
+    };
+    const onResult = (event: MessageEvent) => {
+      if (event.source === window && event.data?.type === "HONE_UNDO_CHECKPOINT_RESULT" &&
+          event.data.requestId === requestId) finish();
+    };
+    const timeout = setTimeout(finish, 300);
+    window.addEventListener("message", onResult);
+    window.postMessage({ type: "HONE_UNDO_CHECKPOINT", requestId, targetId }, "*");
+  });
+}
+
 /** Stable handle the main-world bridge can find, even inside shadow roots / iframes. */
 function markTarget(root: HTMLElement): string {
   let id = root.getAttribute("data-hone-target");
@@ -344,18 +383,34 @@ function markTarget(root: HTMLElement): string {
  */
 async function revert(ctx: Ctx, attempt: Attempt): Promise<boolean> {
   focusRoot(ctx);
-  if (attempt.native) {
-    try {
-      ctx.doc.execCommand("undo", false);
-    } catch {
-      // ignore
-    }
-  } else {
-    const ev = new ctx.win.InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "historyUndo" });
-    ctx.root.dispatchEvent(ev);
-    if (!ev.defaultPrevented) return false;
+  const text = () => (ctx.root.isConnected ? extractPlainText(ctx.root) : "");
+  // Editors that own their history (Quill, ProseMirror, Lexical, Slate) reconcile native
+  // DOM edits into their model, so the browser's undo stack is not the right one. Try
+  // the most specific mechanism first and stop as soon as one of them moves the text:
+  // a mechanism that changed something but did not restore the original is not
+  // followed by another, so we never undo the user's own earlier work.
+  const mechanisms: Array<() => void> = [
+    () => {
+      const ev = new ctx.win.InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "historyUndo" });
+      editingHost(ctx).dispatchEvent(ev);
+    },
+    () => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      editingHost(ctx).dispatchEvent(new ctx.win.KeyboardEvent("keydown", {
+        key: "z", code: "KeyZ", keyCode: 90, which: 90, bubbles: true, cancelable: true,
+        ctrlKey: !mac, metaKey: mac,
+      } as KeyboardEventInit));
+    },
+  ];
+  if (attempt.native) mechanisms.push(() => { try { ctx.doc.execCommand("undo", false); } catch { /* ignore */ } });
+  for (const run of mechanisms) {
+    const before = text();
+    run();
+    const state = await settle(ctx, 300, 60);
+    if (state === "unchanged") return true;
+    if (text() !== before) return false;
   }
-  return (await settle(ctx, 300, 60)) === "unchanged";
+  return false;
 }
 
 // ── routing ───────────────────────────────────────────────────────────────────
@@ -372,9 +427,18 @@ function strategiesFor(ctx: Ctx): Strategy[] {
     case "draftjs":
       return [mainWorldStrategy("HONE_RUN_TWITTER_TRANSACTION"), pasteEvent];
     case "ckeditor5":
-      return [beforeInputReplace, typed, pasteEvent];
-    case "prosemirror":
+      // CKEditor's clipboard pipeline turns a multi-paragraph paste into one undo step;
+      // a typed beforeinput sequence would cost one Ctrl+Z per paragraph.
+      return multiline ? [pasteEvent, typed] : [beforeInputReplace, typed, pasteEvent];
     case "quill":
+    case "gutenberg":
+      // Quill reconciles native multi-block edits poorly (headings, lists) and
+      // Gutenberg turns a native multi-line insert into several undo steps; both apply a
+      // plain-text paste as one model change and one undo step.
+      return multiline
+        ? [pasteEvent, beforeInputReplace, execInsert]
+        : ctx.replacement.length > 0 ? [beforeInputReplace, execInsert, pasteEvent] : [execInsert, beforeInputReplace];
+    case "prosemirror":
     case "codemirror":
     case "contenteditable":
     default:
@@ -420,6 +484,8 @@ export async function applyEditorTransaction(input: TransactionContext): Promise
   }
   const ctx = buildCtx(input);
   activeRoots.add(ctx.root);
+  const checkpoint = ctx.framework === "tinymce";
+  if (checkpoint) await undoCheckpoint(ctx);
   try {
     for (const strategy of strategiesFor(ctx)) {
       const before = readState(ctx);
@@ -457,6 +523,7 @@ export async function applyEditorTransaction(input: TransactionContext): Promise
       ? untouched
       : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, landing: final };
   } finally {
+    if (checkpoint) await undoCheckpoint(ctx);
     activeRoots.delete(ctx.root);
   }
 }

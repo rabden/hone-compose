@@ -9,6 +9,8 @@ export type EditorFramework =
   | "draftjs"
   | "quill"
   | "ckeditor5"
+  | "tinymce"
+  | "gutenberg"
   | "codemirror"
   | "googledocs"
   | "contenteditable";
@@ -182,6 +184,9 @@ export function detectEditorFramework(element: HTMLElement): EditorFramework {
   if (root.closest(".ProseMirror")) return "prosemirror";
   if (root.closest(".ql-editor")) return "quill";
   if (root.closest(".ck-editor__editable")) return "ckeditor5";
+  if (root.classList.contains("mce-content-body") || root.id === "tinymce") return "tinymce";
+  if (root.closest(".block-editor-rich-text__editable, .block-editor-writing-flow") ||
+      root.querySelector(".block-editor-rich-text__editable")) return "gutenberg";
   if (root.closest(".cm-content")) return "codemirror";
 
   return "contenteditable";
