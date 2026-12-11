@@ -13,11 +13,11 @@ mkdirSync(out, { recursive: true });
 const argv = process.argv.slice(2);
 const opt = (k) => { const i = argv.indexOf(k); return i === -1 ? null : argv[i + 1]; };
 const only = opt("--only")?.split(",");
-const engineDir = resolve(here, "../../src/content");
+const engineDir = process.env.HONE_ENGINE ?? resolve(here, "../../src/content");
 const define = { "process.env.NODE_ENV": '"production"', global: "globalThis" };
 
 async function bundles() {
-  const target = resolve(out, "engine-live");
+  const target = resolve(out, `engine-live-${process.env.HONE_ENGINE ? "ref" : "head"}`);
   await build({ logLevel: "error", configFile: false, define, resolve: { alias: { "@engine": engineDir } },
     build: { outDir: target, emptyOutDir: true, minify: false, lib: { entry: resolve(here, "engine-entry.ts"), formats: ["iife"], name: "honeEngine", fileName: () => "content.js" } } });
   await build({ logLevel: "error", configFile: false, define,
