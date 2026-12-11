@@ -4,6 +4,11 @@ const q = new Quill("#ed", { theme: undefined, modules: { history: { delay: 0, u
 register({
   name: "quill2",
   target: () => q.root,
-  reset: (t) => { q.setText(t + "\n", "silent"); q.history.clear(); },
+  // ?heading=1: first line is an <h1>, like most real documents (mixed block types).
+  reset: (t) => {
+    q.setText(t + "\n", "silent");
+    if (new URLSearchParams(location.search).has("heading")) q.formatLine(0, 1, { header: 1 }, "silent");
+    q.history.clear();
+  },
   modelText: () => q.getText().replace(/\n$/, ""),
 });

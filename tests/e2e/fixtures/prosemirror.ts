@@ -8,7 +8,9 @@ import type { Node as PMNode } from "prosemirror-model";
 import { register } from "./common";
 // ProseMirror core is behind Tiptap, Atlassian, the NYT, Notion-likes, GitLab...
 const mount = document.getElementById("ed")!;
-const docFrom = (t: string) => schema.node("doc", null, t.split("\n").map((l) => schema.node("paragraph", null, l ? [schema.text(l)] : [])));
+const heading = new URLSearchParams(location.search).has("heading");
+const docFrom = (t: string) => schema.node("doc", null, t.split("\n").map((l, i) =>
+  heading && i === 0 && l ? schema.node("heading", { level: 1 }, [schema.text(l)]) : schema.node("paragraph", null, l ? [schema.text(l)] : [])));
 const mk = (t: string) => EditorState.create({ doc: docFrom(t), plugins: [history(), keymap({ "Mod-z": undo, "Mod-y": redo, "Shift-Mod-z": redo }), keymap(baseKeymap)] });
 const view = new EditorView(mount, { state: mk("") });
 const blockText = (b: PMNode) => b.textBetween(0, b.content.size, "\n", "\n");

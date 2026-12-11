@@ -37,6 +37,15 @@ export const SCENARIOS = [
     undo: true,
   },
   {
+    id: "select-all",
+    desc: "Ctrl+A then multi-paragraph replacement (selection anchored on element boundaries)",
+    before: BEFORE,
+    select: null,
+    selectAll: true,
+    replacement: "A brand new opening paragraph that reads better.\n\nA second paragraph, rewritten by the AI.\nWith a soft break.\n\nAnd a closing line.",
+    undo: true,
+  },
+  {
     id: "field-collapse",
     desc: "whole field, multi-paragraph -> one line",
     before: BEFORE,

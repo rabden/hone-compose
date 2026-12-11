@@ -69,7 +69,7 @@ function serve(root) {
 }
 
 const FIXTURES = ["textarea", "input", "react-textarea", "ce-plain", "ce-plain?tag=div", "gmail", "outlook", "medium",
-  "shadow-ce", "iframe-ce", "placeholder-ce", "async-ce", "lexical", "lexical?mode=plain", "slate", "prosemirror", "tiptap", "quill2", "quill1", "draft",
+  "shadow-ce", "iframe-ce", "placeholder-ce", "async-ce", "lexical", "lexical?mode=plain", "slate", "prosemirror", "prosemirror?heading=1", "tiptap", "quill2", "quill2?heading=1", "quill1", "draft",
   "codemirror", "notion", "gdocs"];
 /** A real triple-click (trusted mouse events) on the line containing `needle`. */
 async function tripleClick(page, needle) {
@@ -148,6 +148,10 @@ async function runCase(browser, base, bundles, fixture, sc) {
   if (sc.triple) await tripleClick(page, sc.triple);
   else if (sc.select) await page.evaluate(([a, b]) => window.__harness.selectText(a, b), sc.select);
   else if (isDocs) await page.evaluate(() => { window.fixture.target().focus(); window.gdocsSelect(0, window.fixture.modelText().length); });
+  else if (sc.selectAll) {
+    await page.evaluate(() => window.__harness.focusEnd());
+    await page.keyboard.press("Control+a");
+  }
   else await page.evaluate(() => window.__harness.focusEnd());
   await page.waitForTimeout(60);
   const cdp = await page.context().newCDPSession(page);
