@@ -6,6 +6,7 @@ import {
   isValidTextTransaction,
   locateTextSpan,
   normalizeReplacementText,
+  replacementLanded,
   verifyTextReplacement,
   type TextTransaction,
 } from "../src/content/transaction-text.ts";
@@ -96,6 +97,17 @@ test("blank lines and trailing newlines are significant", () => {
   assert.equal(verifyTextReplacement(tx, "first\nsecond"), false);
   assert.equal(verifyTextReplacement(tx, "first\n\nsecond"), false);
   assert.equal(verifyTextReplacement(tx, "first\n\nsecond\n"), true);
+});
+
+test("collapsed blank lines still count as a landed replacement", () => {
+  const tx = transaction("before", 0, 6, "first\n\nsecond\n\nthird");
+  assert.equal(replacementLanded(tx, "first\n\nsecond\n\nthird"), true);
+  assert.equal(replacementLanded(tx, "first\nsecond\nthird"), true);
+  assert.equal(replacementLanded(tx, "first\n\n\nsecond\nthird"), true);
+  assert.equal(replacementLanded(tx, "first second third"), false);
+  assert.equal(replacementLanded(tx, "first\nsecond"), false);
+  assert.equal(replacementLanded(tx, "before"), false);
+  assert.equal(verifyTextReplacement(tx, "first\nsecond\nthird"), false);
 });
 
 test("single-space deletion requires exactly that deletion", () => {

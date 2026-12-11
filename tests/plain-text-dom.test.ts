@@ -91,6 +91,20 @@ test("Draft.js inline-wrapped BR placeholders and nested empty blocks preserve n
   check(el("div", el("span", text("a"), el("br")), el("span"), comment("c")), "a");
 });
 
+test("formatting whitespace between blocks is not field text", (t) => {
+  withFakeDom(t);
+  const gap = (value: string) => text(value);
+  check(
+    el("div", gap("\n  "), el("p", text("first")), gap("\n  "), el("p", text("second")), gap("\n")),
+    "first\nsecond",
+  );
+  check(
+    el("div", el("p", text("hello"), text(" "), text("world"))),
+    "hello world",
+  );
+  check(el("div", text("one\n\n")), "one\n\n");
+});
+
 test("rangePoints keeps span start inside the target text node across empty lines and inline tags", (t) => {
   withFakeDom(t);
 

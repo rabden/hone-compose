@@ -13,7 +13,7 @@ import {
 } from "./plain-text-dom";
 import {
   isCurrentTextTransaction,
-  verifyTextReplacement,
+  replacementLanded,
   type TextTransaction,
 } from "./transaction-text";
 
@@ -49,9 +49,9 @@ async function verifyDomReplace(ctx: TransactionContext, maxWaitMs = 180): Promi
     await delayForSelectionSync(16);
     const after = extractPlainText(ctx.root);
     if (after !== ctx.beforeText) {
-      if (!verifyTextReplacement(ctx, after)) return false;
+      if (!replacementLanded(ctx, after)) return false;
       await delayForSelectionSync(16);
-      return verifyTextReplacement(ctx, extractPlainText(ctx.root));
+      return replacementLanded(ctx, extractPlainText(ctx.root));
     }
   } while (performance.now() - startedAt < maxWaitMs);
   return false;
@@ -149,9 +149,13 @@ async function commitViaBeforeInput(ctx: TransactionContext): Promise<Attempt> {
         });
     ctx.root.dispatchEvent(evt);
     syncSelectionChange();
+    const verified = await verifyDomReplace(ctx);
+    // A listener can swallow insertReplacementText — common once the payload
+    // contains newlines — without editing. Keep going so insertText can run.
     return {
-      verified: await verifyDomReplace(ctx),
-      stop: evt.defaultPrevented,
+      verified,
+      stop: evt.defaultPrevented && !verified &&
+        extractPlainText(ctx.root) !== ctx.beforeText,
     };
   } catch {
     return { verified: false, stop: true };
@@ -192,9 +196,11 @@ async function commitViaExecCommand(ctx: TransactionContext): Promise<Attempt> {
       document.execCommand("delete");
     }
     syncSelectionChange();
+    const verified = await verifyDomReplace(ctx);
     return {
-      verified: await verifyDomReplace(ctx),
-      stop: events.some((event) => event.defaultPrevented),
+      verified,
+      stop: !verified && extractPlainText(ctx.root) !== ctx.beforeText &&
+        events.some((event) => event.defaultPrevented),
     };
   } catch {
     return { verified: false, stop: true };
@@ -216,7 +222,7 @@ async function runStrategies(
       if (mutated || observer.takeRecords().length > 0 ||
           !isCurrentTextTransaction(ctx, extractPlainText(ctx.root))) return failure;
       const attempt = await strategy(ctx);
-      if (attempt.verified && verifyTextReplacement(ctx, extractPlainText(ctx.root))) {
+      if (attempt.verified && replacementLanded(ctx, extractPlainText(ctx.root))) {
         return { committed: true, confidence, suggestClipboardPaste: false };
       }
       if (attempt.stop || mutated || observer.takeRecords().length > 0 ||

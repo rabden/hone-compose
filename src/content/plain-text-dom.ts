@@ -39,6 +39,10 @@ export function getPlainTextMap(root: HTMLElement) {
     );
   }
 
+  function isFormattingWhitespace(node: Node): boolean {
+    return node.nodeType === Node.TEXT_NODE && !(node.textContent ?? "").trim();
+  }
+
   function isIgnorableTrailing(node: Node): boolean {
     if (node.nodeType === Node.COMMENT_NODE || ignored(node)) return true;
     if (node.nodeType === Node.TEXT_NODE) return !node.textContent;
@@ -71,8 +75,17 @@ export function getPlainTextMap(root: HTMLElement) {
     const children = Array.from(node.childNodes);
     const boundaries: number[] = [];
     offsets.set(node, boundaries);
+    // Newlines and indentation between blocks are source formatting, not field text.
+    // Counting them makes a multi-paragraph replace miss the exact canonical string.
+    const hasBlockChild = children.some(
+      (child) => child instanceof Element && BLOCK_TAGS.has(child.tagName),
+    );
     let lastMeaningful = children.length - 1;
-    while (lastMeaningful >= 0 && isIgnorableTrailing(children[lastMeaningful])) {
+    while (
+      lastMeaningful >= 0 &&
+      (isIgnorableTrailing(children[lastMeaningful]) ||
+        (hasBlockChild && isFormattingWhitespace(children[lastMeaningful])))
+    ) {
       lastMeaningful--;
     }
     let previous: Node | null = null;
@@ -81,7 +94,8 @@ export function getPlainTextMap(root: HTMLElement) {
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       boundaries[i] = length;
-      if (ignored(child) || child.nodeType === Node.COMMENT_NODE) {
+      if (ignored(child) || child.nodeType === Node.COMMENT_NODE ||
+          (hasBlockChild && isFormattingWhitespace(child))) {
         pinOffsets(child, length);
         continue;
       }

@@ -64,3 +64,17 @@ export function verifyTextReplacement(tx: TextTransaction, text: string): boolea
   return isValidTextTransaction(tx) && text !== tx.beforeText &&
     text === expectedTextAfterReplace(tx);
 }
+
+function collapseBlankLines(text: string): string {
+  return text.replace(/\n{2,}/g, "\n");
+}
+
+/**
+ * The splice landed, including when the editor kept one break where the
+ * replacement had a blank line. Paragraph text itself must still match.
+ */
+export function replacementLanded(tx: TextTransaction, text: string): boolean {
+  if (!isValidTextTransaction(tx) || text === tx.beforeText) return false;
+  const expected = expectedTextAfterReplace(tx);
+  return text === expected || collapseBlankLines(text) === collapseBlankLines(expected);
+}
