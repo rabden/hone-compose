@@ -148,3 +148,14 @@ test("rangePoints keeps span start inside the target text node across empty line
   assert.equal(helloRange.to.node, helloText);
   assert.equal(helloRange.to.offset, 6);
 });
+
+test("a BR directly before a block is a placeholder, not an extra line (Gmail text<br><div>)", (t) => {
+  withFakeDom(t);
+  // Chrome leaves this shape after replacing the first line of a Gmail body.
+  check(el("div", text("Hi there"), el("br"), el("div", text("second"))), "Hi there\nsecond");
+  check(el("div", text("one"), el("br"), el("p", text("two")), el("p", text("three"))), "one\ntwo\nthree");
+  // A BR followed by inline text still breaks the line.
+  check(el("div", text("one"), el("br"), text("two"), el("div", text("three"))), "one\ntwo\nthree");
+  // Two BRs before a block: the first is a real blank line, the second the placeholder.
+  check(el("div", text("one"), el("br"), el("br"), el("div", text("two"))), "one\n\ntwo");
+});

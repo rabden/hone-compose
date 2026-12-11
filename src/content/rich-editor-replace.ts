@@ -4,7 +4,7 @@
 
 import { resolveEditorRoot } from "./editor-detection";
 import { extractPlainText, setDomSelectionByOffsets } from "./plain-text-dom";
-import { locateTextSpan, normalizeReplacementText } from "./transaction-text";
+import { locateTextSpan, normalizeReplacementText, preserveEdgeWhitespace } from "./transaction-text";
 import {
   applyEditorTransaction,
   buildTransactionContext,
@@ -46,13 +46,20 @@ export async function replaceInContentEditable(
     };
   }
 
+  const text = normalizeReplacementText(replacement);
+  // A triple-click selects the paragraph break too; trimmed AI output must not eat it.
+  const span = preserveEdgeWhitespace(currentText, resolved.start, resolved.end, text);
+  if (currentText.slice(span.start, span.end) === text) {
+    return { committed: true, confidence: 1, suggestClipboardPaste: false, strategy: "noop", landing: "exact" };
+  }
+
   const ctx = buildTransactionContext(
     root,
-    resolved.start,
-    resolved.end,
-    normalizeReplacementText(replacement),
+    span.start,
+    span.end,
+    text,
     currentText,
-    currentText.slice(resolved.start, resolved.end),
+    currentText.slice(span.start, span.end),
   );
 
   return await applyEditorTransaction(ctx);

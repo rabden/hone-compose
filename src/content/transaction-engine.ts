@@ -1,256 +1,529 @@
-/** Commits AI text into framework editors as a transaction, not raw DOM writes. */
+/**
+ * Commits AI text into any editor as a verified transaction.
+ *
+ * Pipeline: locate span -> select it -> try strategies in the order the editor family
+ * accepts -> after each attempt let the editor settle and ASSESS the text:
+ *   landed    -> done (exact, equivalent after benign normalization, or reflowed)
+ *   unchanged -> safe to try the next strategy
+ *   diverged  -> try to revert our own attempt; if that is impossible, stop and report
+ *                (never fall back to the clipboard on top of a half-applied edit)
+ * The clipboard is only suggested when nothing in the editor changed at all.
+ */
 
 import {
   detectEditorFramework,
   isXHost,
   resolveEditorRoot,
   resolveTwitterComposeRoot,
+  resolveVerificationScope,
+  type EditorFramework,
 } from "./editor-detection";
 import {
   extractPlainText,
-  offsetFromDomPoint,
-  selectPlainTextRange,
+  getEditorSelection,
+  getPlainTextMap,
+  readEditorRange,
+  setDomSelectionByOffsets,
 } from "./plain-text-dom";
 import {
-  isCurrentTextTransaction,
-  verifyTextReplacement,
+  assessReplacement,
+  canonicalizeSpaces,
+  isUnchangedForTransaction,
+  landed,
+  type LandingState,
   type TextTransaction,
 } from "./transaction-text";
 
 export interface TransactionContext extends TextTransaction {
   root: HTMLElement;
-  framework: ReturnType<typeof detectEditorFramework>;
+  framework: EditorFramework;
 }
 
 export interface TransactionResult {
   committed: boolean;
-  /** 0–1 — low means DOM looks ok but commit may not persist (e.g. Discord) */
+  /** 0–1: 0.95 exact/equivalent, 0.8 when the editor reflowed line breaks */
   confidence: number;
-  /** Copy to clipboard and ask user to Ctrl+V */
+  /** Only true when the editor is provably untouched: copying is then safe */
   suggestClipboardPaste: boolean;
+  /** The editor changed, but not into the expected text, and it could not be reverted */
+  diverged?: boolean;
+  /** Which strategy landed (diagnostics) */
+  strategy?: string;
+  landing?: LandingState;
 }
 
-type Attempt = { verified: boolean; stop: boolean };
-type Strategy = (ctx: TransactionContext) => Promise<Attempt>;
+type Attempt = { state: LandingState; claimed: boolean; native: boolean };
+type Strategy = { name: string; run: (ctx: Ctx) => Promise<Attempt> };
+
+interface Ctx extends TransactionContext {
+  doc: Document;
+  win: Window & typeof globalThis;
+  scope: HTMLElement;
+  scopeTx: TextTransaction | null;
+}
+
 const activeRoots = new WeakSet<HTMLElement>();
 
-function syncSelectionChange(): void {
-  document.dispatchEvent(new Event("selectionchange"));
-}
+// ── timing ────────────────────────────────────────────────────────────────────
 
-function delayForSelectionSync(ms = 30): Promise<void> {
+function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function verifyDomReplace(ctx: TransactionContext, maxWaitMs = 180): Promise<boolean> {
+function nextFrame(win: Window): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    // rAF does not fire in background tabs; the timeout keeps us moving.
+    win.requestAnimationFrame(() => setTimeout(finish, 0));
+    setTimeout(finish, 50);
+  });
+}
+
+// ── reading & assessing ───────────────────────────────────────────────────────
+
+function readState(ctx: Ctx): LandingState {
+  if (!ctx.root.isConnected && !ctx.scope.isConnected) return "diverged";
+  const own = ctx.root.isConnected ? assessReplacement(ctx, extractPlainText(ctx.root)) : "diverged";
+  if (landed(own) || own === "unchanged" || !ctx.scopeTx) return own;
+  // Block editors move pasted paragraphs into new sibling blocks.
+  return assessReplacement(ctx.scopeTx, extractPlainText(ctx.scope));
+}
+
+/**
+ * Wait for the editor to finish reacting. Editors re-render asynchronously and in
+ * several steps (delete, then insert, then normalize), so the first change seen is
+ * often an intermediate state. Returns once the text has landed and stayed put, or
+ * stopped changing for `quietMs`, or `maxMs` elapsed.
+ */
+async function settle(ctx: Ctx, maxMs: number, quietMs = 120): Promise<LandingState> {
   const startedAt = performance.now();
-  do {
-    // Check after a renderer flush, even when the edit appeared synchronous.
-    await delayForSelectionSync(16);
-    const after = extractPlainText(ctx.root);
-    if (after !== ctx.beforeText) {
-      if (!verifyTextReplacement(ctx, after)) return false;
-      await delayForSelectionSync(16);
-      return verifyTextReplacement(ctx, extractPlainText(ctx.root));
+  let lastText = "";
+  let lastChange = startedAt;
+  let state: LandingState;
+  for (;;) {
+    await nextFrame(ctx.win);
+    const text = ctx.root.isConnected ? extractPlainText(ctx.root) : "";
+    const scopeText = ctx.scopeTx ? extractPlainText(ctx.scope) : "";
+    const snapshot = text + "\u0000" + scopeText;
+    const now = performance.now();
+    if (snapshot !== lastText) {
+      lastText = snapshot;
+      lastChange = now;
     }
-  } while (performance.now() - startedAt < maxWaitMs);
+    state = readState(ctx);
+    const quiet = now - lastChange >= quietMs;
+    if (landed(state) && quiet) return state;
+    if (state !== "unchanged" && !landed(state) && now - lastChange >= quietMs * 3) return state;
+    if (state === "unchanged" && now - startedAt >= maxMs) return state;
+    if (now - startedAt >= maxMs + quietMs * 3) return state;
+  }
+}
+
+// ── selection ─────────────────────────────────────────────────────────────────
+
+function selectionOffsets(ctx: Ctx): { start: number; end: number } | null {
+  const range = readEditorRange(ctx.root);
+  if (!range || !ctx.root.contains(range.startContainer) || !ctx.root.contains(range.endContainer)) return null;
+  try {
+    const map = getPlainTextMap(ctx.root);
+    const a = map.offsetAt(range.startContainer, range.startOffset);
+    const b = map.offsetAt(range.endContainer, range.endOffset);
+    return { start: Math.min(a, b), end: Math.max(a, b) };
+  } catch {
+    return null;
+  }
+}
+
+function selectionMatches(ctx: Ctx): boolean {
+  const got = selectionOffsets(ctx);
+  if (!got) return false;
+  if (got.start === ctx.start && got.end === ctx.end) return true;
+  // Editors canonicalize boundary points (end of one block vs start of the next).
+  // Accept any selection that covers exactly the same characters.
+  const text = extractPlainText(ctx.root);
+  return canonicalizeSpaces(text.slice(got.start, got.end)).trim() === canonicalizeSpaces(ctx.expectedSlice).trim() &&
+    Math.abs(got.start - ctx.start) <= 1 && Math.abs(got.end - ctx.end) <= 1 && ctx.expectedSlice.trim().length > 0;
+}
+
+function focusRoot(ctx: Ctx): void {
+  const frame = ctx.win.frameElement as HTMLElement | null;
+  try {
+    if (frame && frame.ownerDocument.activeElement !== frame) frame.focus({ preventScroll: true });
+  } catch {
+    // cross-origin parents are not ours to focus
+  }
+  const active = ctx.doc.activeElement;
+  if (!active || (active !== ctx.root && !ctx.root.contains(active))) {
+    ctx.root.focus({ preventScroll: true });
+  }
+}
+
+async function selectSpan(ctx: Ctx): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!ctx.root.isConnected || !isUnchangedForTransaction(ctx, extractPlainText(ctx.root))) return false;
+    focusRoot(ctx);
+    // Focus handlers may re-render; map offsets against the DOM as it is now.
+    if (!setDomSelectionByOffsets(ctx.root, ctx.start, ctx.end, { focus: false })) return false;
+    ctx.doc.dispatchEvent(new Event("selectionchange"));
+    // Framework editors import the DOM selection on the async selectionchange.
+    await nextFrame(ctx.win);
+    await nextFrame(ctx.win);
+    if (selectionMatches(ctx)) return true;
+  }
   return false;
 }
 
-function selectionMatches(ctx: TransactionContext): boolean {
-  if (!ctx.root.isConnected ||
-      !isCurrentTextTransaction(ctx, extractPlainText(ctx.root))) return false;
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount !== 1 ||
-      !ctx.root.contains(document.activeElement)) return false;
+/** Leave the caret after the inserted text, like a paste would. */
+function placeCaretAfter(ctx: Ctx): void {
+  const caret = ctx.start + ctx.replacement.length;
+  const got = selectionOffsets(ctx);
+  if (got && got.start === got.end && got.start === caret) return;
+  const text = extractPlainText(ctx.root);
+  if (caret > text.length) return;
+  setDomSelectionByOffsets(ctx.root, caret, caret, { focus: false });
+}
+
+// ── whitespace encoding for collapsing editors ────────────────────────────────
+
+function collapsesWhitespace(ctx: Ctx): boolean {
   try {
-    const range = selection.getRangeAt(0);
-    return ctx.root.contains(range.startContainer) &&
-      ctx.root.contains(range.endContainer) &&
-      offsetFromDomPoint(ctx.root, range.startContainer, range.startOffset) === ctx.start &&
-      offsetFromDomPoint(ctx.root, range.endContainer, range.endOffset) === ctx.end;
+    const ws = ctx.win.getComputedStyle(ctx.root).whiteSpace;
+    return ws === "normal" || ws === "nowrap";
   } catch {
     return false;
   }
 }
 
-function prepareDomSelection(ctx: TransactionContext): boolean {
-  if (!isCurrentTextTransaction(ctx, extractPlainText(ctx.root))) return false;
-  ctx.root.focus({ preventScroll: true });
-  if (!isCurrentTextTransaction(ctx, extractPlainText(ctx.root)) ||
-      !selectPlainTextRange(ctx.root, ctx.start, ctx.end, ctx.expectedSlice, { focus: false })) {
-    return false;
-  }
-  syncSelectionChange();
-  return selectionMatches(ctx);
+/**
+ * Chrome's insertText keeps runs of plain spaces, which then render as one. Encode
+ * the runs the way the browser does when typing: alternate space / NBSP.
+ */
+function encodeSpacesForDom(text: string): string {
+  return text.replace(/ {2,}/g, (run) => Array.from(run, (_, i) => (i % 2 === 0 ? " " : "\u00a0")).join(""));
 }
 
-async function prepareSyncedSelection(ctx: TransactionContext): Promise<boolean> {
-  if (!prepareDomSelection(ctx)) return false;
-  await delayForSelectionSync();
-  return selectionMatches(ctx);
+// ── strategies ────────────────────────────────────────────────────────────────
+
+const unchangedAttempt: Attempt = { state: "unchanged", claimed: false, native: false };
+
+/** One `beforeinput` replacing the selection: the path editors that own input take. */
+const beforeInputReplace: Strategy = {
+  name: "beforeinput",
+  async run(ctx) {
+    if (!(await selectSpan(ctx))) return unchangedAttempt;
+    const removing = ctx.replacement.length === 0;
+    const event = new ctx.win.InputEvent("beforeinput", removing
+      ? { bubbles: true, cancelable: true, composed: true, inputType: "deleteContentBackward" }
+      : { bubbles: true, cancelable: true, composed: true, inputType: "insertReplacementText", data: ctx.replacement });
+    editingHost(ctx).dispatchEvent(event);
+    const claimed = event.defaultPrevented;
+    // A synthetic beforeinput has no default action: if nobody claimed it and nothing
+    // moved within a couple of frames, the editor ignores it.
+    const state = await settle(ctx, claimed ? 900 : 60, claimed ? 120 : 40);
+    return { state, claimed, native: false };
+  },
+};
+
+/**
+ * The same edit typed as discrete steps (delete, text, paragraph, text ...). This is
+ * what Lexical, Slate, CKEditor 5 and other beforeinput-driven editors see from a
+ * real keyboard, so it maps "\n" to real paragraphs instead of literal newlines.
+ */
+const beforeInputSequence: Strategy = {
+  name: "beforeinput-sequence",
+  async run(ctx) {
+    if (!(await selectSpan(ctx))) return unchangedAttempt;
+    const fire = (inputType: string, data?: string) => {
+      const ev = new ctx.win.InputEvent("beforeinput", {
+        bubbles: true, cancelable: true, composed: true, inputType, ...(data !== undefined ? { data } : {}),
+      });
+      editingHost(ctx).dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    let claimed = true;
+    if (ctx.end > ctx.start) claimed = fire("deleteContentBackward");
+    const lines = ctx.replacement.split("\n");
+    for (let i = 0; claimed && i < lines.length; i++) {
+      if (i > 0) claimed = fire("insertParagraph");
+      if (claimed && lines[i]) {
+        // Let the editor apply the previous step to its model first.
+        await sleep(0);
+        claimed = fire("insertText", lines[i]);
+      }
+    }
+    const state = await settle(ctx, claimed ? 900 : 60);
+    return { state, claimed, native: false };
+  },
+};
+
+/**
+ * Where the browser itself would fire input/clipboard events: the innermost editing
+ * host around the selection start. Block editors (Gutenberg, some Notion-likes) nest a
+ * contenteditable per block inside a contenteditable canvas and listen on the block.
+ */
+function editingHost(ctx: Ctx): HTMLElement {
+  try {
+    const range = readEditorRange(ctx.root);
+    let node: Node | null = range?.startContainer ?? null;
+    if (node && node.nodeType !== 1) node = node.parentNode;
+    const el = node as HTMLElement | null;
+    const host = el?.closest?.('[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]') as HTMLElement | null;
+    if (host && host !== ctx.root && ctx.root.contains(host)) return host;
+  } catch {
+    // fall through
+  }
+  return ctx.root;
 }
 
-async function commitViaMainWorld(ctx: TransactionContext, type: string): Promise<Attempt> {
-  if (!(await prepareSyncedSelection(ctx)) || !selectionMatches(ctx)) {
-    return { verified: false, stop: true };
-  }
-  if (!ctx.root.id) ctx.root.id = `hone-editor-${crypto.randomUUID()}`;
-  const requestId = crypto.randomUUID();
-  const targetId = ctx.root.id;
+/** Native editing command: trusted DOM edit + native undo stack (Ctrl+Z works). */
+const execInsert: Strategy = {
+  name: "execCommand",
+  async run(ctx) {
+    if (!(await selectSpan(ctx))) return unchangedAttempt;
+    let ok: boolean;
+    try {
+      if (ctx.replacement.length > 0) {
+        const text = collapsesWhitespace(ctx) ? encodeSpacesForDom(ctx.replacement) : ctx.replacement;
+        ok = ctx.doc.execCommand("insertText", false, text);
+      } else {
+        ok = ctx.doc.execCommand("delete", false);
+      }
+    } catch {
+      ok = false;
+    }
+    const state = await settle(ctx, ok ? 400 : 60);
+    return { state, claimed: ok, native: true };
+  },
+};
 
-  const acknowledged = await new Promise<boolean>((resolve) => {
-    const finish = (success: boolean) => {
-      clearTimeout(timeout);
-      window.removeEventListener("message", handleResult);
-      resolve(success);
-    };
-    const handleResult = (event: MessageEvent) => {
-      const data = event.data;
-      if (event.source !== window || data?.type !== "HONE_TRANSACTION_RESULT" ||
-          data.requestId !== requestId || data.targetId !== targetId ||
-          data.beforeText !== ctx.beforeText || data.expectedSlice !== ctx.expectedSlice) return;
-      finish(data.success === true);
-    };
-    const timeout = setTimeout(() => finish(false), 1200);
-    window.addEventListener("message", handleResult);
-    window.postMessage({
-      type,
-      requestId,
-      targetId,
-      replacement: ctx.replacement,
-      start: ctx.start,
-      end: ctx.end,
-      beforeText: ctx.beforeText,
-      expectedSlice: ctx.expectedSlice,
-    }, "*");
-  });
+/** Synthetic paste: editors that rebuild the DOM from a model nearly all handle paste. */
+const pasteEvent: Strategy = {
+  name: "paste",
+  async run(ctx) {
+    if (ctx.replacement.length === 0) return unchangedAttempt;
+    if (!(await selectSpan(ctx))) return unchangedAttempt;
+    const dt = new ctx.win.DataTransfer();
+    dt.setData("text/plain", ctx.replacement);
+    const event = new ctx.win.ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+    editingHost(ctx).dispatchEvent(event);
+    const claimed = event.defaultPrevented;
+    const state = await settle(ctx, claimed ? 900 : 60);
+    return { state, claimed, native: false };
+  },
+};
 
-  // A timeout can leave a host transaction in flight. Never retry it elsewhere.
+function mainWorldStrategy(type: string): Strategy {
   return {
-    verified: acknowledged && await verifyDomReplace(ctx),
-    stop: true,
+    name: `main-world:${type}`,
+    async run(ctx) {
+      if (!(await selectSpan(ctx))) return unchangedAttempt;
+      const targetId = markTarget(ctx.root);
+      const requestId = crypto.randomUUID();
+      const reply = await new Promise<{ success: boolean; changed: boolean } | null>((resolve) => {
+        const finish = (value: { success: boolean; changed: boolean } | null) => {
+          clearTimeout(timeout);
+          window.removeEventListener("message", handleResult);
+          resolve(value);
+        };
+        const handleResult = (event: MessageEvent) => {
+          const data = event.data;
+          if (event.source !== window || data?.type !== "HONE_TRANSACTION_RESULT" ||
+              data.requestId !== requestId || data.targetId !== targetId) return;
+          finish({ success: data.success === true, changed: data.changed === true });
+        };
+        const timeout = setTimeout(() => finish(null), 2000);
+        window.addEventListener("message", handleResult);
+        window.postMessage({
+          type, requestId, targetId,
+          replacement: ctx.replacement, start: ctx.start, end: ctx.end,
+          beforeText: ctx.beforeText, expectedSlice: ctx.expectedSlice,
+        }, "*");
+      });
+      // The bridge's own verdict is advisory; the DOM is the source of truth.
+      const state = await settle(ctx, reply?.changed || reply === null ? 900 : 60);
+      return { state, claimed: reply?.success ?? false, native: false };
+    },
   };
 }
 
-async function commitViaBeforeInput(ctx: TransactionContext): Promise<Attempt> {
-  if (!(await prepareSyncedSelection(ctx)) || !selectionMatches(ctx)) {
-    return { verified: false, stop: true };
-  }
-  try {
-    const removing = ctx.replacement.length === 0;
-    const evt = new InputEvent("beforeinput", removing
-      ? { bubbles: true, cancelable: true, inputType: "deleteByCut" }
-      : {
-          bubbles: true,
-          cancelable: true,
-          inputType: "insertReplacementText",
-          data: ctx.replacement,
-        });
-    ctx.root.dispatchEvent(evt);
-    syncSelectionChange();
-    return {
-      verified: await verifyDomReplace(ctx),
-      stop: evt.defaultPrevented,
+/** Ask the page's editor (TinyMCE) to close its undo level; no-op elsewhere. */
+async function undoCheckpoint(ctx: Ctx): Promise<void> {
+  const targetId = markTarget(ctx.root);
+  const requestId = crypto.randomUUID();
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      window.removeEventListener("message", onResult);
+      resolve();
     };
-  } catch {
-    return { verified: false, stop: true };
-  }
-}
-
-async function commitViaPasteEvent(ctx: TransactionContext): Promise<Attempt> {
-  if (!(await prepareSyncedSelection(ctx)) || !selectionMatches(ctx)) {
-    return { verified: false, stop: true };
-  }
-  try {
-    const dt = new DataTransfer();
-    dt.setData("text/plain", ctx.replacement);
-    ctx.root.dispatchEvent(new ClipboardEvent("paste", {
-      bubbles: true,
-      cancelable: true,
-      clipboardData: dt,
-    }));
-    syncSelectionChange();
-    return { verified: await verifyDomReplace(ctx), stop: true };
-  } catch {
-    return { verified: false, stop: true };
-  }
-}
-
-async function commitViaExecCommand(ctx: TransactionContext): Promise<Attempt> {
-  if (!(await prepareSyncedSelection(ctx)) || !selectionMatches(ctx)) {
-    return { verified: false, stop: true };
-  }
-  const events: Event[] = [];
-  const trackInput = (event: Event) => events.push(event);
-  ctx.root.addEventListener("beforeinput", trackInput, true);
-  try {
-    if (ctx.replacement.length > 0) {
-      document.execCommand("insertText", false, ctx.replacement);
-    } else {
-      // A valid transaction with empty replacement always has an expanded range.
-      document.execCommand("delete");
-    }
-    syncSelectionChange();
-    return {
-      verified: await verifyDomReplace(ctx),
-      stop: events.some((event) => event.defaultPrevented),
+    const onResult = (event: MessageEvent) => {
+      if (event.source === window && event.data?.type === "HONE_UNDO_CHECKPOINT_RESULT" &&
+          event.data.requestId === requestId) finish();
     };
-  } catch {
-    return { verified: false, stop: true };
-  } finally {
-    ctx.root.removeEventListener("beforeinput", trackInput, true);
+    const timeout = setTimeout(finish, 300);
+    window.addEventListener("message", onResult);
+    window.postMessage({ type: "HONE_UNDO_CHECKPOINT", requestId, targetId }, "*");
+  });
+}
+
+/** Stable handle the main-world bridge can find, even inside shadow roots / iframes. */
+function markTarget(root: HTMLElement): string {
+  let id = root.getAttribute("data-hone-target");
+  if (!id) {
+    id = `hone-${crypto.randomUUID()}`;
+    root.setAttribute("data-hone-target", id);
+  }
+  return id;
+}
+
+/**
+ * Undo our own diverged attempt so the next strategy starts clean. Native edits sit
+ * on the browser undo stack; editors that own their history listen for historyUndo.
+ */
+async function revert(ctx: Ctx, attempt: Attempt): Promise<boolean> {
+  focusRoot(ctx);
+  const text = () => (ctx.root.isConnected ? extractPlainText(ctx.root) : "");
+  // Editors that own their history (Quill, ProseMirror, Lexical, Slate) reconcile native
+  // DOM edits into their model, so the browser's undo stack is not the right one. Try
+  // the most specific mechanism first and stop as soon as one of them moves the text:
+  // a mechanism that changed something but did not restore the original is not
+  // followed by another, so we never undo the user's own earlier work.
+  const mechanisms: Array<() => void> = [
+    () => {
+      const ev = new ctx.win.InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "historyUndo" });
+      editingHost(ctx).dispatchEvent(ev);
+    },
+    () => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      editingHost(ctx).dispatchEvent(new ctx.win.KeyboardEvent("keydown", {
+        key: "z", code: "KeyZ", keyCode: 90, which: 90, bubbles: true, cancelable: true,
+        ctrlKey: !mac, metaKey: mac,
+      } as KeyboardEventInit));
+    },
+  ];
+  if (attempt.native) mechanisms.push(() => { try { ctx.doc.execCommand("undo", false); } catch { /* ignore */ } });
+  for (const run of mechanisms) {
+    const before = text();
+    run();
+    const state = await settle(ctx, 300, 60);
+    if (state === "unchanged") return true;
+    if (text() !== before) return false;
+  }
+  return false;
+}
+
+// ── routing ───────────────────────────────────────────────────────────────────
+
+function strategiesFor(ctx: Ctx): Strategy[] {
+  const multiline = ctx.replacement.includes("\n");
+  const typed = multiline ? beforeInputSequence : beforeInputReplace;
+  switch (ctx.framework) {
+    case "slate":
+      return [mainWorldStrategy("HONE_RUN_SLATE_TRANSACTION"), pasteEvent, typed];
+    case "lexical":
+      return [mainWorldStrategy("HONE_RUN_LEXICAL_TRANSACTION"), multiline ? pasteEvent : beforeInputReplace, typed];
+    case "twitter":
+    case "draftjs":
+      return [mainWorldStrategy("HONE_RUN_TWITTER_TRANSACTION"), pasteEvent];
+    case "ckeditor5":
+      // CKEditor's clipboard pipeline turns a multi-paragraph paste into one undo step;
+      // a typed beforeinput sequence would cost one Ctrl+Z per paragraph.
+      return multiline ? [pasteEvent, typed] : [beforeInputReplace, typed, pasteEvent];
+    case "quill":
+    case "gutenberg":
+      // Quill reconciles native multi-block edits poorly (headings, lists) and
+      // Gutenberg turns a native multi-line insert into several undo steps; both apply a
+      // plain-text paste as one model change and one undo step.
+      return multiline
+        ? [pasteEvent, beforeInputReplace, execInsert]
+        : ctx.replacement.length > 0 ? [beforeInputReplace, execInsert, pasteEvent] : [execInsert, beforeInputReplace];
+    case "prosemirror":
+    case "codemirror":
+    case "contenteditable":
+    default:
+      // A synthetic beforeinput costs ~2 frames when ignored, and is the only safe
+      // first move for editors that revert foreign DOM edits. Deletions skip it: the
+      // native delete is the reliable primitive for those.
+      return ctx.replacement.length > 0
+        ? [beforeInputReplace, execInsert, pasteEvent]
+        : [execInsert, beforeInputReplace];
   }
 }
 
-async function runStrategies(
-  ctx: TransactionContext,
-  strategies: Array<[Strategy, number]>,
-): Promise<TransactionResult> {
-  const failure = { committed: false, confidence: 0, suggestClipboardPaste: true };
-  let mutated = false;
-  const observer = new MutationObserver(() => { mutated = true; });
-  observer.observe(ctx.root, { subtree: true, childList: true, characterData: true });
-  try {
-    for (const [strategy, confidence] of strategies) {
-      if (mutated || observer.takeRecords().length > 0 ||
-          !isCurrentTextTransaction(ctx, extractPlainText(ctx.root))) return failure;
-      const attempt = await strategy(ctx);
-      if (attempt.verified && verifyTextReplacement(ctx, extractPlainText(ctx.root))) {
-        return { committed: true, confidence, suggestClipboardPaste: false };
+function buildCtx(input: TransactionContext): Ctx {
+  const doc = input.root.ownerDocument;
+  const win = doc.defaultView as Window & typeof globalThis;
+  const scope = resolveVerificationScope(input.root);
+  let scopeTx: TextTransaction | null = null;
+  if (scope !== input.root) {
+    try {
+      const scopeText = extractPlainText(scope);
+      const offset = getPlainTextMap(scope).offsetAt(input.root, 0);
+      if (scopeText.slice(offset, offset + input.beforeText.length) === input.beforeText) {
+        scopeTx = {
+          beforeText: scopeText,
+          start: offset + input.start,
+          end: offset + input.end,
+          replacement: input.replacement,
+          expectedSlice: input.expectedSlice,
+        };
       }
-      if (attempt.stop || mutated || observer.takeRecords().length > 0 ||
-          extractPlainText(ctx.root) !== ctx.beforeText) return failure;
+    } catch {
+      scopeTx = null;
     }
-    return failure;
-  } finally {
-    observer.disconnect();
   }
+  return { ...input, doc, win, scope, scopeTx };
 }
 
-export async function applyEditorTransaction(ctx: TransactionContext): Promise<TransactionResult> {
-  if (activeRoots.has(ctx.root) || !ctx.root.isConnected ||
-      !isCurrentTextTransaction(ctx, extractPlainText(ctx.root))) {
-    return { committed: false, confidence: 0, suggestClipboardPaste: true };
+export async function applyEditorTransaction(input: TransactionContext): Promise<TransactionResult> {
+  const untouched: TransactionResult = { committed: false, confidence: 0, suggestClipboardPaste: true };
+  if (activeRoots.has(input.root) || !input.root.isConnected ||
+      !isUnchangedForTransaction(input, extractPlainText(input.root))) {
+    return untouched;
   }
+  const ctx = buildCtx(input);
   activeRoots.add(ctx.root);
+  const checkpoint = ctx.framework === "tinymce";
+  if (checkpoint) await undoCheckpoint(ctx);
   try {
-    if (ctx.framework === "slate" || ctx.framework === "lexical" ||
-        ctx.framework === "twitter" || ctx.framework === "draftjs") {
-      const type = ctx.framework === "slate" ? "HONE_RUN_SLATE_TRANSACTION"
-        : ctx.framework === "lexical" ? "HONE_RUN_LEXICAL_TRANSACTION"
-        : "HONE_RUN_TWITTER_TRANSACTION";
-      return await runStrategies(ctx, [[(tx) => commitViaMainWorld(tx, type), 0.95]]);
+    for (const strategy of strategiesFor(ctx)) {
+      const before = readState(ctx);
+      if (before !== "unchanged") {
+        return landed(before)
+          ? { committed: true, confidence: 0.8, suggestClipboardPaste: false, strategy: "late", landing: before }
+          : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, landing: before };
+      }
+      let attempt: Attempt;
+      try {
+        attempt = await strategy.run(ctx);
+      } catch {
+        attempt = { state: readState(ctx), claimed: false, native: false };
+      }
+      if (landed(attempt.state)) {
+        placeCaretAfter(ctx);
+        return {
+          committed: true,
+          confidence: attempt.state === "reflowed" ? 0.8 : 0.95,
+          suggestClipboardPaste: false,
+          strategy: strategy.name,
+          landing: attempt.state,
+        };
+      }
+      if (attempt.state === "diverged" && !(await revert(ctx, attempt))) {
+        return { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, strategy: strategy.name, landing: "diverged" };
+      }
     }
-
-    const strategies: Array<[Strategy, number]> = ctx.replacement.length > 0
-      ? [[commitViaBeforeInput, 0.9], [commitViaExecCommand, 0.7]]
-      : [[commitViaExecCommand, 0.7], [commitViaBeforeInput, 0.9]];
-    if (ctx.framework !== "prosemirror" && ctx.replacement.length > 0) {
-      strategies.push([commitViaPasteEvent, 0.7]);
+    // Last look: a slow editor may have applied an earlier attempt after all.
+    const final = await settle(ctx, 200);
+    if (landed(final)) {
+      return { committed: true, confidence: 0.8, suggestClipboardPaste: false, strategy: "late", landing: final };
     }
-    return await runStrategies(ctx, strategies);
+    return final === "unchanged"
+      ? untouched
+      : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, landing: final };
   } finally {
+    if (checkpoint) await undoCheckpoint(ctx);
     activeRoots.delete(ctx.root);
   }
 }
@@ -296,3 +569,5 @@ export function buildTransactionContext(
     framework: detectEditorFramework(element),
   };
 }
+
+export { getEditorSelection };

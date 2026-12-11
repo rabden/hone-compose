@@ -14,7 +14,9 @@
     "build": "tsc -b && npm run build:pages && npm run build:background && npm run build:content && npm run build:bridge && npm run build:copy-wasm && npm run build:copy-manifest",
     "lint": "eslint .",
     "test": "node --test \"tests/**/*.test.ts\"",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "cd tests/e2e && node run.mjs",
+    "test:live": "cd tests/e2e && node live.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.19",

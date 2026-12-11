@@ -6,17 +6,21 @@ import {
   domRangePoints,
   extractPlainText,
   offsetFromDomPoint,
+  readEditorRange,
   selectPlainTextRange,
   type PointAffinity,
 } from "./plain-text-dom";
 import {
+  assessReplacement,
   expectedTextAfterReplace,
   isCurrentTextTransaction,
+  isUnchangedForTransaction,
   isValidTextTransaction,
+  landed,
   normalizeReplacementText,
-  verifyTextReplacement,
   type TextTransaction,
 } from "./transaction-text";
+import { resolveDeepActiveElement } from "./editor-detection";
 
 type FiberNode = {
   memoizedProps?: Record<string, unknown>;
@@ -80,43 +84,84 @@ function delay(ms = 16): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Wait until the edit has landed and the editor stopped re-rendering (or gave up). */
 async function verifyRenderedText(read: () => string, tx: TextTransaction): Promise<boolean> {
   const startedAt = performance.now();
+  let last = read();
+  let lastChange = startedAt;
   do {
     await delay();
+    const now = performance.now();
     const after = read();
-    if (after !== tx.beforeText) {
-      if (!verifyTextReplacement(tx, after)) return false;
-      await delay();
-      return verifyTextReplacement(tx, read());
+    if (after !== last) {
+      last = after;
+      lastChange = now;
     }
-  } while (performance.now() - startedAt < 650);
-  return false;
+    if (landed(assessReplacement(tx, after)) && now - lastChange >= 80) return true;
+  } while (performance.now() - startedAt < 1200);
+  return landed(assessReplacement(tx, read()));
+}
+
+function focusIsWithin(root: HTMLElement): boolean {
+  const active = resolveDeepActiveElement(document);
+  return !!active && (active === root || root.contains(active));
 }
 
 function selectionMatches(root: HTMLElement, tx: TextTransaction): boolean {
-  if (!root.isConnected || !isCurrentTextTransaction(tx, extractPlainText(root))) return false;
-  const selection = window.getSelection();
-  if (!selection || selection.rangeCount !== 1 || !root.contains(document.activeElement)) return false;
+  if (!root.isConnected || !isUnchangedForTransaction(tx, extractPlainText(root))) return false;
+  const range = readEditorRange(root);
+  if (!range || !focusIsWithin(root)) return false;
   try {
-    const range = selection.getRangeAt(0);
-    return root.contains(range.startContainer) && root.contains(range.endContainer) &&
-      offsetFromDomPoint(root, range.startContainer, range.startOffset) === tx.start &&
-      offsetFromDomPoint(root, range.endContainer, range.endOffset) === tx.end;
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;
+    const a = offsetFromDomPoint(root, range.startContainer, range.startOffset);
+    const b = offsetFromDomPoint(root, range.endContainer, range.endOffset);
+    if (a === tx.start && b === tx.end) return true;
+    // Editors canonicalize boundary points between blocks; same characters is enough.
+    const text = extractPlainText(root);
+    return Math.abs(a - tx.start) <= 1 && Math.abs(b - tx.end) <= 1 &&
+      tx.expectedSlice.trim().length > 0 && text.slice(a, b).trim() === tx.expectedSlice.trim();
   } catch {
     return false;
   }
 }
 
 async function prepareDomSelection(root: HTMLElement, tx: TextTransaction): Promise<boolean> {
-  if (!isCurrentTextTransaction(tx, extractPlainText(root))) return false;
+  if (!isUnchangedForTransaction(tx, extractPlainText(root))) return false;
+  if (selectionMatches(root, tx)) return true;
   root.focus({ preventScroll: true });
-  if (!isCurrentTextTransaction(tx, extractPlainText(root)) ||
+  if (!isUnchangedForTransaction(tx, extractPlainText(root)) ||
       !selectPlainTextRange(root, tx.start, tx.end, tx.expectedSlice, { focus: false })) return false;
-  document.dispatchEvent(new Event("selectionchange"));
-  if (!selectionMatches(root, tx)) return false;
+  root.ownerDocument.dispatchEvent(new Event("selectionchange"));
   await delay(30);
   return selectionMatches(root, tx);
+}
+
+/** Find the element the content script tagged, across open shadow roots and same-origin frames. */
+function findTarget(targetId: string): HTMLElement | null {
+  const selector = `[data-hone-target="${CSS.escape(targetId)}"]`;
+  const byId = document.getElementById(targetId);
+  if (byId) return byId;
+  const visit = (root: Document | ShadowRoot, depth: number): HTMLElement | null => {
+    const hit = root.querySelector<HTMLElement>(selector);
+    if (hit || depth > 8) return hit;
+    for (const el of Array.from(root.querySelectorAll("*"))) {
+      if (el.shadowRoot) {
+        const found = visit(el.shadowRoot, depth + 1);
+        if (found) return found;
+      }
+      if (el.tagName === "IFRAME") {
+        try {
+          const doc = (el as HTMLIFrameElement).contentDocument;
+          const found = doc && visit(doc, depth + 1);
+          if (found) return found;
+        } catch {
+          // cross-origin
+        }
+      }
+    }
+    return null;
+  };
+  return visit(document, 0);
 }
 
 function getStaticTargetRange(
@@ -142,9 +187,10 @@ function getStaticTargetRange(
 }
 
 function pastePlainText(root: HTMLElement, text: string): void {
-  const dt = new DataTransfer();
+  const win = root.ownerDocument.defaultView ?? window;
+  const dt = new win.DataTransfer();
   dt.setData("text/plain", text);
-  root.dispatchEvent(new ClipboardEvent("paste", {
+  root.dispatchEvent(new win.ClipboardEvent("paste", {
     bubbles: true,
     cancelable: true,
     clipboardData: dt,
@@ -154,7 +200,7 @@ function pastePlainText(root: HTMLElement, text: string): void {
 async function runLexicalTransaction(root: HTMLElement, tx: TextTransaction): Promise<boolean> {
   if (!(await prepareDomSelection(root, tx)) || !selectionMatches(root, tx)) return false;
   if (tx.replacement === "") {
-    document.execCommand("delete");
+    root.ownerDocument.execCommand("delete");
   } else if (tx.replacement.includes("\n")) {
     // Let Lexical create paragraph/linebreak nodes instead of a multiline text node.
     pastePlainText(root, tx.replacement);
@@ -169,7 +215,7 @@ async function runLexicalTransaction(root: HTMLElement, tx: TextTransaction): Pr
     };
     root.dispatchEvent(new InputEvent("beforeinput", eventInit));
   }
-  document.dispatchEvent(new Event("selectionchange"));
+  root.ownerDocument.dispatchEvent(new Event("selectionchange"));
   return true;
 }
 
@@ -279,11 +325,11 @@ function getSlatePointFromOffset(
 async function runTwitterTransaction(root: HTMLElement, tx: TextTransaction): Promise<boolean> {
   if (!(await prepareDomSelection(root, tx)) || !selectionMatches(root, tx)) return false;
   if (tx.replacement === "") {
-    document.execCommand("delete");
+    root.ownerDocument.execCommand("delete");
   } else {
     pastePlainText(root, tx.replacement);
   }
-  document.dispatchEvent(new Event("selectionchange"));
+  root.ownerDocument.dispatchEvent(new Event("selectionchange"));
   return true;
 }
 
@@ -347,7 +393,7 @@ async function runSlateTransaction(root: HTMLElement, tx: TextTransaction): Prom
   }
   const samePoint = (a: SlatePoint | undefined, b: SlatePoint) => a?.offset === b.offset &&
     a.path.length === b.path.length && a.path.every((part, index) => part === b.path[index]);
-  if (!isCurrentTextTransaction(tx, extractPlainText(root)) ||
+  if (!isUnchangedForTransaction(tx, extractPlainText(root)) ||
       !samePoint(editor.selection?.anchor, anchor) || !samePoint(editor.selection?.focus, focus)) return false;
 
   const insert = () => {
@@ -375,7 +421,7 @@ async function runSlateTransaction(root: HTMLElement, tx: TextTransaction): Prom
   if (typeof editor.withNewBatch === "function") editor.withNewBatch(normalize);
   else normalize();
   editor.onChange?.();
-  document.dispatchEvent(new Event("selectionchange"));
+  root.ownerDocument.dispatchEvent(new Event("selectionchange"));
   return true;
 }
 
@@ -383,13 +429,14 @@ function runNativeInputTransaction(
   element: HTMLInputElement | HTMLTextAreaElement,
   tx: TextTransaction,
 ): boolean {
-  const textarea = element instanceof HTMLTextAreaElement;
-  if (!element.isConnected || document.activeElement !== element ||
+  const textarea = element.tagName === "TEXTAREA";
+  if (!element.isConnected || element.ownerDocument.activeElement !== element ||
       element.selectionStart !== tx.start || element.selectionEnd !== tx.end ||
       !isCurrentTextTransaction(tx, element.value) ||
       tx.replacement !== normalizeReplacementText(tx.replacement) ||
       (!textarea && /[\r\n]/.test(expectedTextAfterReplace(tx)))) return false;
-  const prototype = textarea ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const win = (element.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+  const prototype = textarea ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
   if (!setter) return false;
   // No await or host callback may occur between this check and the setter.
@@ -435,13 +482,13 @@ window.addEventListener("message", async (event) => {
     type: "HONE_TRANSACTION_RESULT", requestId, targetId, beforeText, expectedSlice, success, changed,
   }, "*");
   const tx = readTransaction(data);
-  const element = document.getElementById(targetId);
+  const element = findTarget(targetId);
   if (!element || !tx) {
     reply(false, false);
     return;
   }
   const native = data.type === "HONE_RUN_REACT_INPUT_TRANSACTION";
-  if (native && !(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) {
+  if (native && element.tagName !== "INPUT" && element.tagName !== "TEXTAREA") {
     reply(false, false);
     return;
   }
@@ -449,7 +496,7 @@ window.addEventListener("message", async (event) => {
   const read = native
     ? () => (element as HTMLInputElement | HTMLTextAreaElement).value
     : () => extractPlainText(root);
-  if (activeRoots.has(root) || !isCurrentTextTransaction(tx, read())) {
+  if (activeRoots.has(root) || !isUnchangedForTransaction(tx, read())) {
     reply(false, read() !== tx.beforeText);
     return;
   }
@@ -473,4 +520,42 @@ window.addEventListener("message", async (event) => {
     activeRoots.delete(root);
     reply(success, mutated || read() !== tx.beforeText);
   }
+});
+
+/**
+ * Editors with their own undo manager that does not watch native input (TinyMCE)
+ * need a checkpoint around our edit; otherwise the user's last typing run and our
+ * replacement collapse into one undo step and Ctrl+Z eats their own text too.
+ */
+type TinyEditor = { getBody(): HTMLElement; undoManager?: { add(): unknown } };
+type TinyGlobal = { get(): TinyEditor[] };
+
+function findTinyEditor(root: HTMLElement): TinyEditor | null {
+  const tiny = (window as unknown as { tinymce?: TinyGlobal }).tinymce;
+  if (!tiny || typeof tiny.get !== "function") return null;
+  try {
+    return tiny.get().find((editor) => {
+      try { return editor.getBody() === root || editor.getBody()?.contains(root); } catch { return false; }
+    }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+window.addEventListener("message", (event) => {
+  const data = event.data;
+  if (event.source !== window || data?.type !== "HONE_UNDO_CHECKPOINT" ||
+      typeof data.requestId !== "string" || typeof data.targetId !== "string") return;
+  const element = findTarget(data.targetId);
+  let success = false;
+  if (element) {
+    const editor = findTinyEditor(element);
+    try {
+      editor?.undoManager?.add();
+      success = !!editor?.undoManager;
+    } catch {
+      success = false;
+    }
+  }
+  window.postMessage({ type: "HONE_UNDO_CHECKPOINT_RESULT", requestId: data.requestId, success }, "*");
 });
