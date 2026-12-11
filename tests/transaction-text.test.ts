@@ -105,7 +105,8 @@ test("collapsed blank lines still count as a landed replacement", () => {
   const tx = transaction("before", 0, 6, "first\n\nsecond\n\nthird");
   assert.equal(replacementLanded(tx, "first\n\nsecond\n\nthird"), true);
   assert.equal(replacementLanded(tx, "first\nsecond\nthird"), true);
-  assert.equal(replacementLanded(tx, "first\n\n\nsecond\nthird"), true);
+  // Extra blank lines beyond expected must not count as landed.
+  assert.equal(replacementLanded(tx, "first\n\n\nsecond\nthird"), false);
   assert.equal(replacementLanded(tx, "first second third"), false);
   assert.equal(replacementLanded(tx, "first\nsecond"), false);
   assert.equal(replacementLanded(tx, "before"), false);
@@ -119,6 +120,17 @@ test("trailing caret newlines and nbsp normalize for landed checks", () => {
   assert.equal(normalizeEditorText("A\u00a0B\n\nC\n"), "A B\nC");
   assert.equal(replacementLooksApplied(tx, "Alpha\nBeta"), true);
   assert.equal(replacementLooksApplied(tx, "old"), false);
+});
+
+test("extra blank lines and partial newline deletions are rejected", () => {
+  assert.equal(
+    replacementLanded(transaction("x", 0, 1, "a\nb"), "a\n\nb"),
+    false,
+  );
+  const del = transaction("a\n\n\nb", 1, 3, "");
+  assert.equal(expectedTextAfterReplace(del), "a\nb");
+  assert.equal(replacementLanded(del, "a\n\nb"), false);
+  assert.equal(replacementLanded(del, "a\nb"), true);
 });
 
 test("single-space deletion requires exactly that deletion", () => {

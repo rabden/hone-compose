@@ -103,6 +103,11 @@ test("formatting whitespace between blocks is not field text", (t) => {
     "hello world",
   );
   check(el("div", text("one\n\n")), "one\n\n");
+  // Inline siblings keep their separating space even when a block sibling exists.
+  check(
+    el("div", el("span", text("foo")), gap(" "), el("span", text("bar")), el("div", text("baz"))),
+    "foo bar\nbaz",
+  );
 });
 
 test("rangePoints keeps span start inside the target text node across empty lines and inline tags", (t) => {

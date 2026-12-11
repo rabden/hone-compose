@@ -43,6 +43,31 @@ export function getPlainTextMap(root: HTMLElement) {
     return node.nodeType === Node.TEXT_NODE && !(node.textContent ?? "").trim();
   }
 
+  function isBlockChild(node: Node): boolean {
+    return node instanceof Element && BLOCK_TAGS.has(node.tagName);
+  }
+
+  function nearestMeaningful(children: Node[], from: number, dir: -1 | 1): Node | null {
+    for (let i = from; i >= 0 && i < children.length; i += dir) {
+      const child = children[i];
+      if (ignored(child) || child.nodeType === Node.COMMENT_NODE) continue;
+      if (isFormattingWhitespace(child)) continue;
+      return child;
+    }
+    return null;
+  }
+
+  /** Indent/newlines between blocks (or at field edges next to a block) — not spaces between inlines. */
+  function isInterBlockFormattingWhitespace(children: Node[], index: number): boolean {
+    if (!isFormattingWhitespace(children[index])) return false;
+    const prev = nearestMeaningful(children, index - 1, -1);
+    const next = nearestMeaningful(children, index + 1, 1);
+    if (prev && next) return isBlockChild(prev) && isBlockChild(next);
+    if (!prev && next) return isBlockChild(next);
+    if (prev && !next) return isBlockChild(prev);
+    return false;
+  }
+
   function isIgnorableTrailing(node: Node): boolean {
     if (node.nodeType === Node.COMMENT_NODE || ignored(node)) return true;
     if (node.nodeType === Node.TEXT_NODE) return !node.textContent;
@@ -75,16 +100,13 @@ export function getPlainTextMap(root: HTMLElement) {
     const children = Array.from(node.childNodes);
     const boundaries: number[] = [];
     offsets.set(node, boundaries);
-    // Newlines and indentation between blocks are source formatting, not field text.
-    // Counting them makes a multi-paragraph replace miss the exact canonical string.
-    const hasBlockChild = children.some(
-      (child) => child instanceof Element && BLOCK_TAGS.has(child.tagName),
-    );
+    // Newlines/indentation between blocks are source formatting, not field text.
+    // Do not drop whitespace that separates inline siblings (e.g. <span>a</span> <span>b</span>).
     let lastMeaningful = children.length - 1;
     while (
       lastMeaningful >= 0 &&
       (isIgnorableTrailing(children[lastMeaningful]) ||
-        (hasBlockChild && isFormattingWhitespace(children[lastMeaningful])))
+        isInterBlockFormattingWhitespace(children, lastMeaningful))
     ) {
       lastMeaningful--;
     }
@@ -95,7 +117,7 @@ export function getPlainTextMap(root: HTMLElement) {
       const child = children[i];
       boundaries[i] = length;
       if (ignored(child) || child.nodeType === Node.COMMENT_NODE ||
-          (hasBlockChild && isFormattingWhitespace(child))) {
+          isInterBlockFormattingWhitespace(children, i)) {
         pinOffsets(child, length);
         continue;
       }

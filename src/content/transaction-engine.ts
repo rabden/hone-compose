@@ -71,8 +71,10 @@ function focusLooksAlive(ctx: TransactionContext): boolean {
 async function verifyDomReplace(
   ctx: TransactionContext,
   maxWaitMs = 220,
+  options?: { allowQuickMiss?: boolean },
 ): Promise<boolean> {
   const startedAt = performance.now();
+  let sawUnchanged = false;
   do {
     await delayForSelectionSync(16);
     const after = extractPlainText(ctx.root);
@@ -81,6 +83,9 @@ async function verifyDomReplace(
       await delayForSelectionSync(16);
       return replacementLanded(ctx, extractPlainText(ctx.root));
     }
+    // Cancelled beforeinput / no-op paste: don't burn the full wait before falling through.
+    if (options?.allowQuickMiss && sawUnchanged) return false;
+    sawUnchanged = true;
   } while (performance.now() - startedAt < maxWaitMs);
   return false;
 }
@@ -234,7 +239,9 @@ async function commitViaBeforeInput(ctx: TransactionContext): Promise<Attempt> {
         });
     ctx.root.dispatchEvent(evt);
     syncSelectionChange(rootDocument(ctx.root));
-    const verified = await verifyDomReplace(ctx);
+    const verified = await verifyDomReplace(ctx, 220, {
+      allowQuickMiss: evt.defaultPrevented,
+    });
     const changed = extractPlainText(ctx.root) !== ctx.beforeText;
     return {
       verified,
