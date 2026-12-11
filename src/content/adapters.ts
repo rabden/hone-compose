@@ -5,10 +5,72 @@
 
 import {
   extractPlainText,
+  getEditorSelection,
   offsetFromDomPoint,
+  readEditorRange,
   setDomSelectionByOffsets,
 } from "./plain-text-dom";
-import { isXHost, resolveEditorRoot } from "./editor-detection";
+import {
+  isGoogleDocsEventTarget,
+  isXHost,
+  resolveDeepActiveElement,
+  resolveEditorRoot,
+} from "./editor-detection";
+import { GoogleDocsAdapter } from "./google-docs";
+
+export { resolveDeepActiveElement };
+
+/** Map a rect from an element's own (i)frame viewport into the top window's viewport. */
+export function toTopViewport(element: Element, rect: DOMRect): DOMRect {
+  let x = rect.left;
+  let y = rect.top;
+  let win = element.ownerDocument.defaultView;
+  try {
+    while (win && win !== window && win.frameElement) {
+      const frame = win.frameElement as HTMLElement;
+      const fr = frame.getBoundingClientRect();
+      x += fr.left + frame.clientLeft;
+      y += fr.top + frame.clientTop;
+      win = frame.ownerDocument.defaultView;
+    }
+  } catch {
+    // cross-origin ancestor: best effort
+  }
+  return new DOMRect(x, y, rect.width, rect.height);
+}
+
+/**
+ * Hosts that only forward focus: an <iframe> (TinyMCE, CKEditor 4, Google Docs'
+ * input proxy) or a shadow host. Resolve them to the element that really edits.
+ */
+function resolveFocusHost(element: Element): Element {
+  if (isGoogleDocsEventTarget(element)) return element;
+  let current: Element = element;
+  for (let depth = 0; depth < 8; depth++) {
+    const shadow = (current as HTMLElement).shadowRoot;
+    if (shadow?.activeElement) {
+      current = shadow.activeElement;
+      continue;
+    }
+    if (current.tagName === "IFRAME" || current.tagName === "FRAME") {
+      let doc: Document | null;
+      try {
+        doc = (current as HTMLIFrameElement).contentDocument;
+      } catch {
+        doc = null;
+      }
+      if (!doc) break;
+      const inner = resolveDeepActiveElement(doc);
+      if (inner && inner !== doc.body) {
+        current = inner;
+        continue;
+      }
+      if (doc.body?.isContentEditable || doc.designMode === "on") return doc.body;
+    }
+    break;
+  }
+  return current;
+}
 import { isSensitiveField } from "./sensitive-fields";
 import {
   notifyEditorChange,
@@ -16,10 +78,15 @@ import {
 } from "./rich-editor-replace";
 import type { TransactionResult } from "./rich-editor-replace";
 import {
+  assessReplacement,
+  expectedTextAfterReplace,
   isCurrentTextTransaction,
+  isUnchangedForTransaction,
+  landed,
   locateTextSpan,
   normalizeReplacementText,
-  verifyTextReplacement,
+  preserveEdgeWhitespace,
+  type LandingState,
   type TextTransaction,
 } from "./transaction-text";
 
@@ -156,27 +223,36 @@ export class NativeInputAdapter implements EditableAdapter {
   }
 
   private selectionMatches(tx: TextTransaction): boolean {
-    return this.element.isConnected && document.activeElement === this.element &&
-      isCurrentTextTransaction(tx, this.element.value) &&
+    return this.element.isConnected && this.element.ownerDocument.activeElement === this.element &&
+      isUnchangedForTransaction(tx, this.element.value) &&
       this.element.selectionStart === tx.start && this.element.selectionEnd === tx.end;
   }
 
-  private async verifyValue(tx: TextTransaction): Promise<boolean> {
+  /** Poll until the value landed and stayed, or stopped changing. */
+  private async settle(tx: TextTransaction, maxMs = 400): Promise<LandingState> {
     const startedAt = performance.now();
-    do {
+    let last = this.element.value;
+    let lastChange = startedAt;
+    for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 16));
-      if (this.element.value !== tx.beforeText) {
-        if (!verifyTextReplacement(tx, this.element.value)) return false;
-        await new Promise((resolve) => setTimeout(resolve, 16));
-        return this.element.isConnected && verifyTextReplacement(tx, this.element.value);
+      const now = performance.now();
+      if (this.element.value !== last) {
+        last = this.element.value;
+        lastChange = now;
       }
-    } while (performance.now() - startedAt < 180);
-    return false;
+      const state = assessReplacement(tx, last);
+      const quiet = now - lastChange >= 48;
+      if (landed(state) && quiet) return state;
+      if (state === "unchanged" && now - startedAt >= maxMs) return state;
+      if (state === "diverged" && now - lastChange >= 200) return state;
+      if (now - startedAt >= maxMs + 400) return state;
+    }
   }
 
   private async commitViaMainWorld(tx: TextTransaction): Promise<boolean> {
     if (!this.selectionMatches(tx)) return false;
     if (!this.element.id) this.element.id = `hone-input-${crypto.randomUUID()}`;
+    this.element.setAttribute("data-hone-target", this.element.id);
     const targetId = this.element.id;
     const requestId = crypto.randomUUID();
     const acknowledged = await new Promise<boolean>((resolve) => {
@@ -188,17 +264,30 @@ export class NativeInputAdapter implements EditableAdapter {
       const handleResult = (event: MessageEvent) => {
         const data = event.data;
         if (event.source !== window || data?.type !== "HONE_TRANSACTION_RESULT" ||
-            data.requestId !== requestId || data.targetId !== targetId ||
-            data.beforeText !== tx.beforeText || data.expectedSlice !== tx.expectedSlice) return;
+            data.requestId !== requestId || data.targetId !== targetId) return;
         finish(data.success === true);
       };
-      const timeout = setTimeout(() => finish(false), 1200);
+      const timeout = setTimeout(() => finish(false), 1500);
       window.addEventListener("message", handleResult);
       window.postMessage({
         type: "HONE_RUN_REACT_INPUT_TRANSACTION", requestId, targetId, ...tx,
       }, "*");
     });
-    return acknowledged && await this.verifyValue(tx);
+    return acknowledged || landed(await this.settle(tx, 200));
+  }
+
+  /** Native value setter + input event, from this world (React's tracker lives in the page world). */
+  private commitViaSetter(tx: TextTransaction): void {
+    const win = (this.element.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+    const proto = this.element.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (!setter || !isUnchangedForTransaction(tx, this.element.value)) return;
+    setter.call(this.element, expectedTextAfterReplace(tx));
+    const caret = tx.start + tx.replacement.length;
+    this.element.setSelectionRange(caret, caret);
+    this.element.dispatchEvent(new InputEvent("input", {
+      bubbles: true, inputType: "insertReplacementText", data: tx.replacement,
+    }));
   }
 
   async replaceSelection(text: string, selectAll?: boolean): Promise<void> {
@@ -216,53 +305,79 @@ export class NativeInputAdapter implements EditableAdapter {
     end: number,
     replacement: string,
     options?: ReplaceRangeOptions,
-  ): Promise<boolean> {
-    if (activeNativeInputs.has(this.element)) return false;
+  ): Promise<TransactionResult> {
+    const untouched: TransactionResult = { committed: false, confidence: 0, suggestClipboardPaste: true };
+    if (activeNativeInputs.has(this.element)) return untouched;
     replacement = normalizeReplacementText(replacement);
-    if (this.element instanceof HTMLInputElement && replacement.includes("\n")) return false;
+    // A single-line input cannot hold a paragraph break: join paragraphs with a space.
+    if (this.element.tagName === "INPUT") replacement = replacement.replace(/[ \t]*\n+[ \t]*/g, " ");
     const full = this.element.value;
     const located = locateTextSpan(full, start, end, options?.expectedText, options?.fieldSnapshot);
-    if (!located) return false;
+    if (!located) return untouched;
+    const span = preserveEdgeWhitespace(full, located.start, located.end, replacement);
     const tx: TextTransaction = {
       beforeText: full,
-      ...located,
+      ...span,
       replacement,
-      expectedSlice: full.slice(located.start, located.end),
+      expectedSlice: full.slice(span.start, span.end),
     };
-    if (!isCurrentTextTransaction(tx, full)) return false;
+    if (tx.expectedSlice === replacement) {
+      return { committed: true, confidence: 1, suggestClipboardPaste: false, strategy: "noop", landing: "exact" };
+    }
+    if (!isCurrentTextTransaction(tx, full)) return untouched;
 
     activeNativeInputs.add(this.element);
-    let changed = false;
-    const events: Event[] = [];
-    const trackChange = () => { changed ||= this.element.value !== full; };
-    const trackBeforeInput = (event: Event) => events.push(event);
-    this.element.addEventListener("input", trackChange, true);
-    this.element.addEventListener("change", trackChange, true);
-    this.element.addEventListener("beforeinput", trackBeforeInput, true);
+    const done = (state: LandingState, strategy: string): TransactionResult => {
+      this.element.dispatchEvent(new Event("change", { bubbles: true }));
+      return { committed: true, confidence: state === "reflowed" ? 0.8 : 0.95, suggestClipboardPaste: false, strategy, landing: state };
+    };
     try {
-      this.element.focus();
+      this.element.focus({ preventScroll: true });
       this.element.setSelectionRange(tx.start, tx.end);
-      if (!this.selectionMatches(tx)) return false;
+      if (!this.selectionMatches(tx)) return untouched;
+
+      // 1. Native editing command: keeps the browser undo stack (Ctrl+Z restores).
+      let ok = false;
       try {
-        if (replacement.length > 0) document.execCommand("insertText", false, replacement);
-        else document.execCommand("delete");
+        ok = replacement.length > 0
+          ? this.element.ownerDocument.execCommand("insertText", false, replacement)
+          : this.element.ownerDocument.execCommand("delete", false);
       } catch {
-        // A setter is allowed only if the editing command left the value unchanged.
+        ok = false;
       }
-      trackChange();
-      if (await this.verifyValue(tx)) {
-        this.element.dispatchEvent(new Event("change", { bubbles: true }));
-        return await this.verifyValue(tx);
+      let state = await this.settle(tx, ok ? 400 : 32);
+      if (landed(state)) return done(state, "execCommand");
+      if (state === "diverged") {
+        // The page rewrote our edit (mask, maxlength, formatter). Roll back and use the setter.
+        try { this.element.ownerDocument.execCommand("undo", false); } catch { /* ignore */ }
+        state = await this.settle(tx, 150);
+        if (state !== "unchanged") {
+          return { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, strategy: "execCommand", landing: state };
+        }
       }
-      if (changed || events.some((event) => event.defaultPrevented) || !this.selectionMatches(tx)) return false;
-      // This is the only setter fallback; a timed-out bridge must not be retried.
-      return await this.commitViaMainWorld(tx);
+
+      // 2. React/Vue-controlled fields that ignored the command: page-world setter
+      //    (resets React's value tracker), then this-world setter.
+      this.element.focus({ preventScroll: true });
+      this.element.setSelectionRange(tx.start, tx.end);
+      if (this.selectionMatches(tx) && await this.commitViaMainWorld(tx)) {
+        state = await this.settle(tx, 200);
+        if (landed(state)) return done(state, "main-world-setter");
+      }
+      if (isUnchangedForTransaction(tx, this.element.value)) {
+        this.commitViaSetter(tx);
+        state = await this.settle(tx, 300);
+        if (landed(state)) return done(state, "setter");
+      }
+      state = assessReplacement(tx, this.element.value);
+      return state === "unchanged"
+        ? untouched
+        : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true, landing: state };
     } catch {
-      return false;
+      return assessReplacement(tx, this.element.value) === "unchanged"
+        ? untouched
+        : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true };
     } finally {
-      this.element.removeEventListener("input", trackChange, true);
-      this.element.removeEventListener("change", trackChange, true);
-      this.element.removeEventListener("beforeinput", trackBeforeInput, true);
       activeNativeInputs.delete(this.element);
     }
   }
@@ -291,7 +406,7 @@ export class NativeInputAdapter implements EditableAdapter {
       document.body.appendChild(mirror);
     }
 
-    const isTextarea = this.element instanceof HTMLTextAreaElement;
+    const isTextarea = this.element.tagName === "TEXTAREA";
     mirror.style.font = cs.font;
     mirror.style.fontFamily = cs.fontFamily;
     mirror.style.fontSize = cs.fontSize;
@@ -388,11 +503,10 @@ export class ContentEditableAdapter implements EditableAdapter {
   }
 
   getSelection(): SelectionInfo {
-    const selection = window.getSelection();
     const fullText = this.getText();
-    if (selection && selection.rangeCount > 0) {
-      const range = selection.getRangeAt(0);
-      if (this.element.contains(range.commonAncestorContainer)) {
+    const range = readEditorRange(this.element);
+    if (range) {
+      if (this.element.contains(range.startContainer) && this.element.contains(range.endContainer)) {
         const start = this.getOffsetAtPoint(range.startContainer, range.startOffset);
         const end = this.getOffsetAtPoint(range.endContainer, range.endOffset);
         const s = Math.min(start, end);
@@ -456,23 +570,27 @@ export class ContentEditableAdapter implements EditableAdapter {
   }
 
   getCaretRect(): DOMRect {
-    const selection = window.getSelection();
-
-    if (selection && selection.rangeCount > 0) {
-      const range = selection.getRangeAt(0);
-      const rects = range.getClientRects();
-      if (rects.length > 0) {
-        const rect = rects[0];
-        // Accept rects with valid position even if dimensions are zero
-        if (rect.left !== 0 || rect.top !== 0 || rect.width !== 0 || rect.height !== 0) {
-          return rect;
+    const live = readEditorRange(this.element);
+    if (live && this.element.contains(live.startContainer)) {
+      const range = this.element.ownerDocument.createRange();
+      try {
+        range.setStart(live.startContainer, live.startOffset);
+        range.setEnd(live.endContainer, live.endOffset);
+        const rects = range.getClientRects();
+        if (rects.length > 0) {
+          const rect = rects[0];
+          // Accept rects with valid position even if dimensions are zero
+          if (rect.left !== 0 || rect.top !== 0 || rect.width !== 0 || rect.height !== 0) {
+            return toTopViewport(this.element, rect);
+          }
         }
+      } catch {
+        // fall through
       }
     }
 
     // Fallback to element's bounding rect
-    const elRect = this.element.getBoundingClientRect();
-    return elRect;
+    return toTopViewport(this.element, this.element.getBoundingClientRect());
   }
 
   focus(): void {
@@ -484,11 +602,8 @@ export class ContentEditableAdapter implements EditableAdapter {
   }
 
   getCaretIndex(): number {
-    const selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return 0;
-
-    const range = selection.getRangeAt(0);
-    if (!this.element.contains(range.commonAncestorContainer)) {
+    const range = readEditorRange(this.element);
+    if (!range || !this.element.contains(range.startContainer)) {
       return 0;
     }
 
@@ -507,19 +622,27 @@ export class ContentEditableAdapter implements EditableAdapter {
     );
   }
 
-  saveSelection(): Range | null {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return null;
-    return sel.getRangeAt(0).cloneRange();
+  saveSelection(): { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number } | null {
+    const range = readEditorRange(this.element);
+    if (!range) return null;
+    return {
+      startContainer: range.startContainer,
+      startOffset: range.startOffset,
+      endContainer: range.endContainer,
+      endOffset: range.endOffset,
+    };
   }
 
   restoreSelection(snapshot: unknown): void {
-    const range = snapshot as Range;
+    const range = snapshot as { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number } | null;
     if (!range) return;
-    const sel = window.getSelection();
+    const sel = getEditorSelection(this.element);
     if (!sel) return;
-    sel.removeAllRanges();
-    sel.addRange(range);
+    try {
+      sel.setBaseAndExtent(range.startContainer, range.startOffset, range.endContainer, range.endOffset);
+    } catch {
+      // nodes were re-rendered away
+    }
   }
 
   destroy(): void {
@@ -805,6 +928,9 @@ export class DraftJSAdapter extends ContentEditableAdapter {}
  */
 export function createAdapter(element: Element | null): EditableAdapter | null {
   if (!element) return null;
+  if (isGoogleDocsEventTarget(element)) return GoogleDocsAdapter.create(element);
+  element = resolveFocusHost(element);
+  if (isGoogleDocsEventTarget(element)) return GoogleDocsAdapter.create(element);
 
   // Secrets never leave the page: Hone must not adapt password, payment,
   // or one-time-code fields (dot, menu, and shortcuts stay fully disabled).
@@ -916,8 +1042,8 @@ export function resolveActiveContext(): ActiveContext | null {
     }
   }
 
-  // 2 — Focused editable element
-  const active = document.activeElement;
+  // 2 — Focused editable element (through shadow roots and same-origin iframes)
+  const active = resolveDeepActiveElement();
   if (active && isEditableElement(active)) {
     const adapter = createAdapter(active);
     if (adapter) {

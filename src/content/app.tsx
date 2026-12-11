@@ -5,10 +5,12 @@ import {
   computeInferenceOptions,
   resolveReplacementSpan,
   resolveActiveContext,
+  resolveDeepActiveElement,
   type InferredSelection,
   type ActiveContext,
   type EditableAdapter,
 } from "./adapters";
+import { GoogleDocsAdapter } from "./google-docs";
 import { copyForManualPaste } from "./rich-editor-replace";
 import { autoPositionElement, type VirtualElement } from "./positioning";
 import { ActionRegistry, type ActionHandler } from "./actions";
@@ -213,9 +215,9 @@ export default function App({
 
   const restoreEditorFocus = useCallback(() => {
     const el = editorElementRef.current;
-    if (!el || !document.contains(el)) return;
+    if (!el || !el.isConnected) return;
     // Check if focus has already moved to a different element
-    const active = document.activeElement;
+    const active = resolveDeepActiveElement();
     if (active && active !== el && !el.contains(active)) {
       // Focus has moved to a different element, don't steal it back
       return;
@@ -327,7 +329,9 @@ export default function App({
       const result = await proofreader.applyFix(issue, fix);
       if (result.committed) return;
 
-      if (result.suggestClipboardPaste && fix.replacement !== "") {
+      if (result.diverged) {
+        showToast("The editor reshaped the fix. Press Ctrl+Z if it looks wrong.", "error");
+      } else if (result.suggestClipboardPaste && fix.replacement !== "") {
         const copied = await copyForManualPaste(fix.replacement);
         showToast(
           copied
@@ -475,9 +479,17 @@ export default function App({
           typeof tx === "boolean" ? tx : tx.committed;
         const suggestClipboard =
           typeof tx === "object" && tx.suggestClipboardPaste;
+        const diverged = typeof tx === "object" && tx.diverged === true;
 
         if (!committed) {
-          if (suggestClipboard) {
+          if (diverged) {
+            // The editor changed, just not into the expected text. Pasting on top would
+            // duplicate it; the editor's own undo restores the original.
+            showToast(
+              "The editor reshaped the edit. Check the text — press Ctrl+Z to undo it.",
+              "error",
+            );
+          } else if (suggestClipboard) {
             const copied = await copyForManualPaste(response.text);
             showToast(
               copied
@@ -568,7 +580,12 @@ export default function App({
       const span = resolveReplacementSpan(adapter, overrideInference);
 
       if (!span.text.trim()) {
-        showToast("No text selected or input is empty!", "error");
+        showToast(
+          adapter instanceof GoogleDocsAdapter
+            ? "Select the text you want to change in Google Docs first."
+            : "No text selected or input is empty!",
+          "error",
+        );
         return;
       }
 
@@ -883,7 +900,8 @@ export default function App({
         blurTimeoutRef.current = 0;
       }
 
-      const target = e.target as Element;
+      // composedPath()[0] is the real target inside shadow roots (e.target is the host).
+      const target = (e.composedPath()[0] ?? e.target) as Element;
       if (isEditableElement(target)) {
         // Clear saved focus when user focuses a new input to prevent focus stealing
         editorElementRef.current = null;
