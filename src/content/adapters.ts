@@ -11,6 +11,7 @@ import {
   setDomSelectionByOffsets,
 } from "./plain-text-dom";
 import {
+  isDeepActiveElement,
   isGoogleDocsEventTarget,
   isXHost,
   resolveDeepActiveElement,
@@ -223,7 +224,7 @@ export class NativeInputAdapter implements EditableAdapter {
   }
 
   private selectionMatches(tx: TextTransaction): boolean {
-    return this.element.isConnected && this.element.ownerDocument.activeElement === this.element &&
+    return this.element.isConnected && isDeepActiveElement(this.element) &&
       isUnchangedForTransaction(tx, this.element.value) &&
       this.element.selectionStart === tx.start && this.element.selectionEnd === tx.end;
   }

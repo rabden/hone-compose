@@ -430,7 +430,9 @@ function runNativeInputTransaction(
   tx: TextTransaction,
 ): boolean {
   const textarea = element.tagName === "TEXTAREA";
-  if (!element.isConnected || element.ownerDocument.activeElement !== element ||
+  if (!element.isConnected || (element.getRootNode() instanceof ShadowRoot
+        ? (element.getRootNode() as ShadowRoot).activeElement !== element
+        : element.ownerDocument.activeElement !== element) ||
       element.selectionStart !== tx.start || element.selectionEnd !== tx.end ||
       !isCurrentTextTransaction(tx, element.value) ||
       tx.replacement !== normalizeReplacementText(tx.replacement) ||

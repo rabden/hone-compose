@@ -204,3 +204,13 @@ export function resolveVerificationScope(root: HTMLElement): HTMLElement {
   }
   return root;
 }
+
+/**
+ * Whether `element` has focus. Inside a shadow root (X chat) the document's
+ * activeElement is the shadow host, so compare against the root's own activeElement.
+ */
+export function isDeepActiveElement(element: Element): boolean {
+  const root = element.getRootNode();
+  if (root instanceof ShadowRoot) return root.activeElement === element;
+  return element.ownerDocument.activeElement === element;
+}

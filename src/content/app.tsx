@@ -947,6 +947,15 @@ export default function App({
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("focusout", onFocusOut, true);
 
+    // A field that already has focus when Hone loads (autofocused composer, a modal
+    // opened before document_end, restored focus) never fires focusin. Adopt it.
+    if (!activeContextRef.current) {
+      const active = resolveDeepActiveElement();
+      if (active && isEditableElement(active)) {
+        onFocusIn({ composedPath: () => [active], target: active } as unknown as FocusEvent);
+      }
+    }
+
     return () => {
       if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
       window.removeEventListener("focusin", onFocusIn, true);
@@ -1042,7 +1051,9 @@ export default function App({
       const ctx = activeContextRef.current;
       if (ctx?.adapter) {
         const el = ctx.adapter.getElement();
-        if (!document.contains(el)) {
+        // isConnected, not document.contains: an editor inside a shadow root (X chat)
+        // is connected but never "contained" by the document.
+        if (!el.isConnected) {
           activeContextRef.current = null;
           setActiveContext(null);
           anchorRectRef.current = null;
