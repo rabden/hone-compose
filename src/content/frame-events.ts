@@ -32,8 +32,8 @@ interface FrameRecord {
 
 const registrations = new Set<Registration>();
 const frames = new Map<HTMLIFrameElement, FrameRecord>();
-const observedRoots = new Set<Document | ShadowRoot>();
-let rootObserver: MutationObserver | null = null;
+const observedRoots = new Map<Document | ShadowRoot, MutationObserver>();
+let discoveryActive = false;
 let discoveryScheduled = false;
 
 /** The frame's document when it is same-origin and accessible, else null. */
@@ -57,10 +57,40 @@ function removeFrom(target: EventTarget, reg: Registration): void {
   target.removeEventListener(reg.type, reg.listener, reg.options);
 }
 
-function attachDocument(doc: Document): void {
+function deepActiveInDocument(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  for (let depth = 0; active && depth < 16; depth++) {
+    const shadow = (active as HTMLElement).shadowRoot;
+    if (shadow?.activeElement) {
+      active = shadow.activeElement;
+      continue;
+    }
+    break;
+  }
+  return active;
+}
+
+function attachDocument(doc: Document, adoptFocused = false, frameEl?: HTMLIFrameElement): void {
   const win = doc.defaultView;
   if (!win) return;
   for (const reg of registrations) addTo(win, reg);
+  if (!adoptFocused) return;
+
+  const active = deepActiveInDocument(doc);
+  const frameFocused =
+    doc.hasFocus() ||
+    (!!frameEl && frameEl.ownerDocument.activeElement === frameEl);
+  if (frameFocused && active && active !== doc.body) {
+    const syntheticEvent = {
+      type: "focusin",
+      target: active,
+      currentTarget: win,
+      composedPath: () => [active],
+    } as unknown as FocusEvent;
+    for (const reg of registrations) {
+      if (reg.type === "focusin") reg.listener(syntheticEvent);
+    }
+  }
 }
 
 function detachDocument(doc: Document | null): void {
@@ -71,6 +101,47 @@ function detachDocument(doc: Document | null): void {
       removeFrom(win, reg);
     } catch {
       /* frame already gone */
+    }
+  }
+}
+
+function releaseDocumentRoots(doc: Document | null): void {
+  if (!doc) return;
+  // Untrack any nested frames that lived inside the replaced/removed document.
+  for (const [childFrame, childRecord] of Array.from(frames)) {
+    if (childRecord.frame.ownerDocument === doc) {
+      untrackFrame(childFrame);
+    }
+  }
+  const docObserver = observedRoots.get(doc);
+  if (docObserver) {
+    docObserver.disconnect();
+    observedRoots.delete(doc);
+  }
+  for (const [root, obs] of Array.from(observedRoots)) {
+    if ("host" in root && root.ownerDocument === doc) {
+      obs.disconnect();
+      observedRoots.delete(root);
+    }
+  }
+}
+
+function pruneInactiveRoots(): void {
+  const activeDocs = new Set<Document>([document]);
+  for (const record of frames.values()) {
+    if (record.frame.isConnected && record.doc) {
+      activeDocs.add(record.doc);
+    }
+  }
+  for (const [root, obs] of Array.from(observedRoots)) {
+    if ("host" in root) {
+      if (!root.host.isConnected || !activeDocs.has(root.ownerDocument)) {
+        obs.disconnect();
+        observedRoots.delete(root);
+      }
+    } else if (!activeDocs.has(root)) {
+      obs.disconnect();
+      observedRoots.delete(root);
     }
   }
 }
@@ -99,10 +170,12 @@ function refreshFrame(frame: HTMLIFrameElement): void {
     }
     return;
   }
-  detachDocument(record.doc);
+  const prevDoc = record.doc;
+  detachDocument(prevDoc);
+  releaseDocumentRoots(prevDoc);
   record.doc = doc;
   if (doc) {
-    attachDocument(doc);
+    attachDocument(doc, true, frame);
     discover(doc);
   }
 }
@@ -113,26 +186,30 @@ function untrackFrame(frame: HTMLIFrameElement): void {
   frame.removeEventListener("load", record.onLoad, true);
   detachDocument(record.doc);
   frames.delete(frame);
+  releaseDocumentRoots(record.doc);
 }
 
 function scheduleDiscovery(): void {
-  if (discoveryScheduled) return;
+  if (discoveryScheduled || !discoveryActive) return;
   discoveryScheduled = true;
   setTimeout(() => {
     discoveryScheduled = false;
+    if (!discoveryActive) return;
     discover(document);
     for (const [frame, record] of Array.from(frames)) {
       if (!frame.isConnected) untrackFrame(frame);
       else if (record.doc) discover(record.doc);
     }
+    pruneInactiveRoots();
   }, 0);
 }
 
 function discover(root: Document | ShadowRoot): void {
-  if (!rootObserver) return;
+  if (!discoveryActive) return;
   if (!observedRoots.has(root)) {
-    observedRoots.add(root);
-    rootObserver.observe(root, { childList: true, subtree: true });
+    const observer = new MutationObserver(() => scheduleDiscovery());
+    observer.observe(root, { childList: true, subtree: true });
+    observedRoots.set(root, observer);
   }
   for (const el of Array.from(root.querySelectorAll("*"))) {
     if (el.tagName === "IFRAME" || el.tagName === "FRAME") {
@@ -144,8 +221,8 @@ function discover(root: Document | ShadowRoot): void {
 }
 
 function ensureObserver(): void {
-  if (rootObserver) return;
-  rootObserver = new MutationObserver(() => scheduleDiscovery());
+  if (discoveryActive) return;
+  discoveryActive = true;
   discover(document);
 }
 
@@ -207,15 +284,7 @@ export function descendantFrameDocuments(): Document[] {
 export function findDeepActiveEditable(isEditable: (el: Element) => boolean): Element | null {
   const docs = [document, ...descendantFrameDocuments()];
   for (const doc of docs) {
-    let active: Element | null = doc.activeElement;
-    for (let depth = 0; active && depth < 16; depth++) {
-      const shadow = (active as HTMLElement).shadowRoot;
-      if (shadow?.activeElement) {
-        active = shadow.activeElement;
-        continue;
-      }
-      break;
-    }
+    const active = deepActiveInDocument(doc);
     if (active && active !== doc.body && isEditable(active)) {
       // Only trust it when the frame itself is focused or the document has focus.
       const win = doc.defaultView;
@@ -225,39 +294,64 @@ export function findDeepActiveEditable(isEditable: (el: Element) => boolean): El
   return null;
 }
 
+function collectShadowRoots(root: Document | ShadowRoot, out: ShadowRoot[] = []): ShadowRoot[] {
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    const shadow = (el as HTMLElement).shadowRoot;
+    if (shadow) {
+      out.push(shadow);
+      collectShadowRoots(shadow, out);
+    }
+  }
+  return out;
+}
+
 /**
- * Observe childList mutations in the top document and in every accessible
- * same-origin descendant frame, including frames added or navigated later.
- * Mutations inside a child frame are invisible to an observer on the parent.
+ * Observe childList mutations in the top document, accessible open shadow roots,
+ * and every accessible same-origin descendant frame, including frames/shadows added later.
+ * Mutations inside a child frame or shadow root are invisible to an observer on the parent.
  */
 export function observeDeepMutations(callback: () => void): () => void {
   ensureObserver();
   discover(document);
-  const observers = new Map<Document, MutationObserver>();
+  const observers = new Map<Node, MutationObserver>();
   let scheduled = false;
+  let syncTimer: number | null = null;
+  let disposed = false;
+
   const scheduleSync = () => {
-    if (scheduled) return;
+    if (scheduled || disposed) return;
     scheduled = true;
-    setTimeout(() => {
+    syncTimer = window.setTimeout(() => {
+      syncTimer = null;
       scheduled = false;
-      sync();
+      if (!disposed) sync();
     }, 0);
   };
+
   function sync() {
-    const docs = new Set<Document>([document, ...descendantFrameDocuments()]);
+    if (disposed) return;
+    const docs = [document, ...descendantFrameDocuments()];
+    const targets = new Set<Node>();
     for (const doc of docs) {
-      if (observers.has(doc) || !doc.documentElement) continue;
+      if (doc.documentElement) targets.add(doc.documentElement);
+      for (const shadow of collectShadowRoots(doc)) {
+        targets.add(shadow);
+      }
+    }
+    for (const target of targets) {
+      if (observers.has(target)) continue;
       const observer = new MutationObserver(() => {
+        if (disposed) return;
         callback();
         scheduleSync();
       });
-      observer.observe(doc.documentElement, { childList: true, subtree: true });
-      observers.set(doc, observer);
+      observer.observe(target, { childList: true, subtree: true });
+      observers.set(target, observer);
     }
-    for (const [doc, observer] of Array.from(observers)) {
-      if (!docs.has(doc)) {
+    for (const [target, observer] of Array.from(observers)) {
+      if (!targets.has(target)) {
         observer.disconnect();
-        observers.delete(doc);
+        observers.delete(target);
       }
     }
   }
@@ -265,7 +359,13 @@ export function observeDeepMutations(callback: () => void): () => void {
   const interval = window.setInterval(sync, 1000);
   sync();
   return () => {
+    disposed = true;
     window.clearInterval(interval);
+    if (syncTimer !== null) {
+      window.clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    scheduled = false;
     for (const observer of observers.values()) observer.disconnect();
     observers.clear();
   };

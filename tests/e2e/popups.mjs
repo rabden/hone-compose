@@ -410,6 +410,7 @@ for (const mode of ["close", "remove"]) {
       await page.waitForTimeout(600);
       const cardStays = await evaluate(page, () => uiState(cardEl()));
       check("spell-card-stays-open", cardStays.present && cardStays.reachable, cardStays);
+      const beforeFix = await chatText(frame);
       const fix = await centerOf(page, "card", "the");
       if (fix) {
         await page.mouse.move(fix.x, fix.y);
@@ -418,7 +419,12 @@ for (const mode of ["close", "remove"]) {
         await page.waitForTimeout(1200);
       }
       const fixed = await chatText(frame);
-      check("spell-card-applies-fix", /This is the first sentence here\./.test(fixed) && /A second paragraph stays the same\./.test(fixed), fixed);
+      const expectedFixed = beforeFix.replace("teh", "the");
+      check(
+        "spell-card-applies-fix",
+        beforeFix.includes("teh") && fixed === expectedFixed && /This is the first sentence here\./.test(fixed) && /A second paragraph stays the same\./.test(fixed),
+        { beforeFix, fixed },
+      );
 
       await focusChat(frame);
       await page.waitForTimeout(300);

@@ -415,7 +415,7 @@ export class LiveProofreader {
     // Pointer events from a child frame carry frame-local coordinates; the card
     // is positioned in the top viewport.
     const p = toTopViewport(
-      (e.view?.frameElement as Element | null) ?? document.documentElement,
+      e.view?.document?.documentElement ?? document.documentElement,
       new DOMRect(e.clientX, e.clientY, 0, 0),
     );
     if (this.isPointOverCard(p.left, p.top)) {
@@ -542,15 +542,18 @@ export class LiveProofreader {
     if (this.paintedIssues.length === 0) return null;
 
     if (this.isNative) {
+      const topPoint = toTopViewport(this.element, new DOMRect(x, y, 0, 0));
+      const tx = topPoint.left;
+      const ty = topPoint.top;
       for (let i = 0; i < this.paintedIssues.length; i++) {
         const rects = this.nativeRectsFor(i);
         for (const rect of rects) {
           const padY = Math.max(4, rect.height * 0.35);
           if (
-            x >= rect.left - 1 &&
-            x <= rect.right + 1 &&
-            y >= rect.top - padY &&
-            y <= rect.bottom + padY
+            tx >= rect.left - 1 &&
+            tx <= rect.right + 1 &&
+            ty >= rect.top - padY &&
+            ty <= rect.bottom + padY
           ) {
             return this.paintedIssues[i];
           }

@@ -64,6 +64,31 @@ function editableFocusTarget(target: Element | null): Element | null {
   return target;
 }
 
+/**
+ * Verify `node` and every ancestor containing frame remain connected to the
+ * top document (an element inside a removed iframe still reports isConnected).
+ */
+function isConnectedToTopDocument(node: Node | null): boolean {
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 16; depth++) {
+    if (!cur.isConnected) return false;
+    const doc =
+      cur.ownerDocument ??
+      (cur.nodeType === Node.DOCUMENT_NODE ? (cur as Document) : null);
+    if (!doc) return false;
+    if (doc === document) return true;
+    let frame: Element | null;
+    try {
+      frame = doc.defaultView?.frameElement ?? null;
+    } catch {
+      return false;
+    }
+    if (!frame) return false;
+    cur = frame;
+  }
+  return false;
+}
+
 interface Toast {
   message: string;
   type: "success" | "error";
@@ -80,6 +105,7 @@ interface Shortcut {
 
 type CardApplyTarget = InferredSelection & {
   fieldSnapshot: string;
+  adapter: EditableAdapter;
 };
 
 export default function App({
@@ -567,10 +593,20 @@ export default function App({
     const applyText = cardApplyTextRef.current || cardResultText;
     if (!applyText) return;
     const ctx = activeContextRef.current;
-    const adapter = ctx?.adapter;
-    if (!adapter) return;
-
     const target = cardApplyTargetRef.current;
+    const adapter = target?.adapter ?? ctx?.adapter;
+    if (!adapter) return;
+    if (target?.adapter && ctx?.adapter && target.adapter.getElement() !== ctx.adapter.getElement()) {
+      clearCardState();
+      setIsMenuOpen(false);
+      return;
+    }
+    if (!isConnectedToTopDocument(adapter.getElement())) {
+      clearCardState();
+      setIsMenuOpen(false);
+      return;
+    }
+
     const span = target ?? resolveReplacementSpan(adapter, cardOverrideInferenceRef.current);
     const fieldSnapshot = target?.fieldSnapshot ?? adapter.getText();
 
@@ -585,7 +621,7 @@ export default function App({
       span,
       fieldSnapshot
     );
-  }, [cardResultText, processAIResponse]);
+  }, [cardResultText, processAIResponse, clearCardState]);
 
   const handleCancelCard = useCallback(() => {
     if (loadingActionIdRef.current) {
@@ -677,6 +713,7 @@ export default function App({
         cardApplyTargetRef.current = {
           ...span,
           fieldSnapshot: adapter.getText(),
+          adapter,
         };
 
         setCardResultText("");
@@ -935,6 +972,26 @@ export default function App({
       const raw = (e.composedPath()[0] ?? e.target) as Element;
       const target = editableFocusTarget(raw);
       if (target && isEditableElement(target)) {
+        const currentEl = activeContextRef.current?.adapter?.getElement() ?? null;
+        if (activeContextRef.current?.type === "input" && currentEl === target) {
+          return;
+        }
+        if (
+          currentEl &&
+          currentEl !== target &&
+          (actionConfirmRef.current ||
+            loadingActionIdRef.current ||
+            cardActionIdRef.current ||
+            cardApplyTargetRef.current)
+        ) {
+          aiRequestIdRef.current += 1;
+          heldResponseRef.current = null;
+          setActionConfirm(null);
+          setRevealMenuOverride(false);
+          clearCardState();
+          setIsMenuOpen(false);
+        }
+
         // Clear saved focus when user focuses a new input to prevent focus stealing
         editorElementRef.current = null;
         savedSelectionRef.current = null;
@@ -996,7 +1053,7 @@ export default function App({
       removeFocusIn();
       removeFocusOut();
     };
-  }, [isCardOnly, applyContext]);
+  }, [isCardOnly, applyContext, clearCardState]);
 
   // ── Throttled rect updater ──
   const updateRect = useCallback(() => {
@@ -1082,44 +1139,40 @@ export default function App({
 
   // ── MutationObserver: detect removed active element ──
   useEffect(() => {
-    const observer = new MutationObserver(() => {
+    const clearRemovedContext = () => {
       const ctx = activeContextRef.current;
       if (ctx?.adapter) {
         const el = ctx.adapter.getElement();
-        // isConnected, not document.contains: an editor inside a shadow root (X chat)
-        // is connected but never "contained" by the document.
-        if (!el.isConnected) {
+        // Verify connectivity through ancestor frames up to top document
+        // (an editor inside a removed iframe or shadow root is not valid).
+        if (!isConnectedToTopDocument(el)) {
+          aiRequestIdRef.current += 1;
+          heldResponseRef.current = null;
+          setActionConfirm(null);
           activeContextRef.current = null;
           setActiveContext(null);
           anchorRectRef.current = null;
           setAnchorRect(null);
+          clearCardState();
           setIsMenuOpen(false);
         }
       }
-    });
+    };
+
+    const observer = new MutationObserver(clearRemovedContext);
 
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
     });
-    // Same check for editors inside same-origin iframes (LinkedIn messaging).
-    const stopDeep = observeDeepMutations(() => {
-      const ctx = activeContextRef.current;
-      const el = ctx?.adapter?.getElement();
-      if (el && !el.isConnected) {
-        activeContextRef.current = null;
-        setActiveContext(null);
-        anchorRectRef.current = null;
-        setAnchorRect(null);
-        setIsMenuOpen(false);
-      }
-    });
+    // Same check for editors inside same-origin iframes (LinkedIn messaging) and shadow roots.
+    const stopDeep = observeDeepMutations(clearRemovedContext);
 
     return () => {
       observer.disconnect();
       stopDeep();
     };
-  }, []);
+  }, [clearCardState]);
 
   // ── Menu keyboard-nav indices (primary → custom → tone → length) ──
   const primaryActions = useMemo(() => actions.filter((a) => a.category === "primary"), [actions]);
@@ -1247,6 +1300,23 @@ export default function App({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      const rawTarget = (path[0] ?? e.target) as Element | null;
+      const inOverlay =
+        isInsideShadow.current ||
+        path.some((n) => n instanceof Element && n.id === "ai-assistant-root-container");
+      const editorEl =
+        cardApplyTargetRef.current?.adapter.getElement() ??
+        activeContextRef.current?.adapter?.getElement() ??
+        null;
+      const focusTarget = editableFocusTarget(rawTarget);
+      const inEditor = editorEl
+        ? path.includes(editorEl) ||
+          (rawTarget instanceof Node && editorEl.contains(rawTarget)) ||
+          focusTarget === editorEl
+        : (rawTarget?.ownerDocument ?? document) === document;
+      if (!inOverlay && !inEditor) return;
+
       if (shouldSuppressActivationKey(e, suppressKeysUntilRef.current)) {
         consumeKeyboardEvent(e);
         return;

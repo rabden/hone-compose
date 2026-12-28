@@ -99,15 +99,16 @@ function tagNativeField(
 }
 
 function injectFieldSelectionStyles(
+  doc: Document,
   fieldId: string,
   idle: string,
 ) {
   const fieldStyleId = `${STYLE_ID}-${fieldId}`;
-  let style = document.getElementById(fieldStyleId) as HTMLStyleElement | null;
+  let style = doc.getElementById(fieldStyleId) as HTMLStyleElement | null;
   if (!style) {
-    style = document.createElement("style");
+    style = doc.createElement("style");
     style.id = fieldStyleId;
-    document.head.appendChild(style);
+    (doc.head ?? doc.documentElement).appendChild(style);
   }
 
   style.textContent = `
@@ -118,10 +119,12 @@ function injectFieldSelectionStyles(
   `;
 }
 
-function removeFieldSelectionStyles(fieldId: string | null) {
-  if (!fieldId) return;
-  document.getElementById(`${STYLE_ID}-${fieldId}`)?.remove();
+function removeFieldSelectionStyles(doc: Document | null, fieldId: string | null) {
+  if (!doc || !fieldId) return;
+  doc.getElementById(`${STYLE_ID}-${fieldId}`)?.remove();
 }
+
+let activeNativeDoc: Document | null = null;
 
 function applyNativeSelectionHighlight(
   el: HTMLInputElement | HTMLTextAreaElement,
@@ -131,9 +134,10 @@ function applyNativeSelectionHighlight(
   const fieldId = tagNativeField(el);
   activeFieldId = fieldId;
   activeNativeEl = el;
+  activeNativeDoc = el.ownerDocument;
 
   const { idle } = getAdaptiveHighlightColors(el);
-  injectFieldSelectionStyles(fieldId, idle);
+  injectFieldSelectionStyles(el.ownerDocument, fieldId, idle);
 
   el.classList.remove("hone-hl-loading");
   el.focus({ preventScroll: true });
@@ -144,9 +148,10 @@ function clearNativeSelectionHighlight() {
   if (activeNativeEl) {
     activeNativeEl.classList.remove("hone-hl-loading");
   }
-  removeFieldSelectionStyles(activeFieldId);
+  removeFieldSelectionStyles(activeNativeDoc, activeFieldId);
   activeFieldId = null;
   activeNativeEl = null;
+  activeNativeDoc = null;
 }
 
 export function clearTargetTextHighlight() {

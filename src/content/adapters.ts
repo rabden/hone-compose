@@ -25,19 +25,25 @@ export { resolveDeepActiveElement };
 export function toTopViewport(element: Element, rect: DOMRect): DOMRect {
   let x = rect.left;
   let y = rect.top;
+  let width = rect.width;
+  let height = rect.height;
   let win = element.ownerDocument.defaultView;
   try {
     while (win && win !== window && win.frameElement) {
       const frame = win.frameElement as HTMLElement;
       const fr = frame.getBoundingClientRect();
-      x += fr.left + frame.clientLeft;
-      y += fr.top + frame.clientTop;
+      const sx = frame.offsetWidth > 0 ? fr.width / frame.offsetWidth : 1;
+      const sy = frame.offsetHeight > 0 ? fr.height / frame.offsetHeight : 1;
+      x = fr.left + (x + frame.clientLeft) * sx;
+      y = fr.top + (y + frame.clientTop) * sy;
+      width *= sx;
+      height *= sy;
       win = frame.ownerDocument.defaultView;
     }
   } catch {
     // cross-origin ancestor: best effort
   }
-  return new DOMRect(x, y, rect.width, rect.height);
+  return new DOMRect(x, y, width, height);
 }
 
 /**
@@ -391,11 +397,14 @@ export class NativeInputAdapter implements EditableAdapter {
     const padTop = parseFloat(cs.paddingTop) || 0;
 
     if (idx === 0) {
-      return new DOMRect(
-        elRect.left + padLeft - this.element.scrollLeft,
-        elRect.top + padTop - this.element.scrollTop,
-        0,
-        parseFloat(cs.lineHeight) || elRect.height
+      return toTopViewport(
+        this.element,
+        new DOMRect(
+          elRect.left + padLeft - this.element.scrollLeft,
+          elRect.top + padTop - this.element.scrollTop,
+          0,
+          parseFloat(cs.lineHeight) || elRect.height,
+        ),
       );
     }
 
@@ -439,11 +448,14 @@ export class NativeInputAdapter implements EditableAdapter {
       mirror.appendChild(span);
       const x = elRect.left + padLeft + span.offsetWidth - this.element.scrollLeft;
 
-      return new DOMRect(x, y, 0, lineHeight);
+      return toTopViewport(this.element, new DOMRect(x, y, 0, lineHeight));
     }
 
     const x = elRect.left + padLeft + mirror.offsetWidth - this.element.scrollLeft;
-    return new DOMRect(x, elRect.top + padTop - this.element.scrollTop, 0, parseFloat(cs.lineHeight) || elRect.height);
+    return toTopViewport(
+      this.element,
+      new DOMRect(x, elRect.top + padTop - this.element.scrollTop, 0, parseFloat(cs.lineHeight) || elRect.height),
+    );
   }
 
   focus(): void {
