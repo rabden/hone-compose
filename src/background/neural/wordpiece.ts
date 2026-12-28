@@ -15,6 +15,7 @@ export interface WordPieceEncoding {
   /** UTF-16 [start, end) ranges in the original string (0,0 for [CLS]/[SEP]). */
   offsetStarts: Int32Array;
   offsetEnds: Int32Array;
+  truncated: boolean;
 }
 
 function isControl(code: number): boolean {
@@ -88,11 +89,16 @@ export class WordPieceTokenizer {
     const ends: number[] = [0];
     const limit = Math.max(2, this.maxLen - 1);
 
+    let truncated = false;
     let wordStart = -1;
     const flushSpan = (s: number, e: number) => {
-      if (ids.length >= limit || e <= s) return;
+      if (e <= s) return;
       const norm = normalizeUncased(text.slice(s, e));
       if (!norm) return;
+      if (ids.length >= limit) {
+        truncated = true;
+        return;
+      }
       if (norm.length > MAX_INPUT_CHARS_PER_WORD) {
         ids.push(this.unkId);
         starts.push(s);
@@ -129,7 +135,10 @@ export class WordPieceTokenizer {
         ends.push(e);
       } else {
         for (const id of subIds) {
-          if (ids.length >= limit) break;
+          if (ids.length >= limit) {
+            truncated = true;
+            break;
+          }
           ids.push(id);
           starts.push(s);
           ends.push(e);
@@ -152,13 +161,16 @@ export class WordPieceTokenizer {
           wordStart = -1;
         }
         flushSpan(i, i + step);
-      } else if (wordStart < 0) {
-        wordStart = i;
+      } else {
+        if (ids.length >= limit) {
+          truncated = true;
+          break;
+        }
+        if (wordStart < 0) wordStart = i;
       }
       i += step;
-      if (ids.length >= limit) break;
     }
-    if (wordStart >= 0 && ids.length < limit) {
+    if (wordStart >= 0) {
       flushSpan(wordStart, text.length);
     }
 
@@ -179,6 +191,6 @@ export class WordPieceTokenizer {
       offsetEnds[i] = ends[i];
     }
 
-    return { inputIds, attentionMask, tokenTypeIds, offsetStarts, offsetEnds };
+    return { inputIds, attentionMask, tokenTypeIds, offsetStarts, offsetEnds, truncated };
   }
 }

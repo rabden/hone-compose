@@ -142,7 +142,6 @@ export function qwertyEditDistance(a: string, b: string, maxDist = 2.6): number 
 
   for (let i = 1; i <= m; i++) {
     curr[0] = i;
-    let rowMin = curr[0];
     const ca = a[i - 1];
     for (let j = 1; j <= n; j++) {
       const cb = b[j - 1];
@@ -152,9 +151,7 @@ export function qwertyEditDistance(a: string, b: string, maxDist = 2.6): number 
         d = Math.min(d, prev2[j - 2] + 0.65); // transposition (e.g. "teh" -> "the")
       }
       curr[j] = d;
-      if (d < rowMin) rowMin = d;
     }
-    if (rowMin > maxDist) return maxDist + 1;
     const tmp = prev2;
     prev2 = prev1;
     prev1 = curr;
@@ -442,6 +439,19 @@ export class CompactSymSpell {
   addWord(word: string): void {
     const norm = word.trim().replace(/\u2019/g, "'").toLowerCase();
     if (norm) this.userWords.add(norm);
+  }
+
+  isUserWord(word: string): boolean {
+    const normalized = word.replace(/\u2019/g, "'").toLowerCase();
+    if (this.userWords.has(normalized)) return true;
+    if (normalized.endsWith("'s")) {
+      const stem = normalized.slice(0, -2);
+      if (stem && this.userWords.has(stem)) return true;
+    } else if (normalized.endsWith("'")) {
+      const stem = normalized.slice(0, -1);
+      if (stem && this.userWords.has(stem)) return true;
+    }
+    return false;
   }
 
   private getWord(id: number): string {

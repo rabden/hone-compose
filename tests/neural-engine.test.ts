@@ -14,9 +14,10 @@ registerHooks({
   },
 });
 
-const { buildSymSpellBinary, CompactSymSpell } = await import("../src/background/neural/symspell.ts");
+const { buildSymSpellBinary, CompactSymSpell, qwertyEditDistance } = await import("../src/background/neural/symspell.ts");
 const { WordPieceTokenizer } = await import("../src/background/neural/wordpiece.ts");
 const { ElectraEngine, deterministicGrammarFix } = await import("../src/background/neural/electra-engine.ts");
+const { getAnthropicMaxTokens } = await import("../src/background/provider-limits.ts");
 
 const SAMPLE_FREQ = [
   "the 23135851162",
@@ -172,3 +173,93 @@ test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, i
   });
   assert.equal(ignored.some((i) => text.slice(i.start, i.end) === "teh"), false);
 });
+
+test("qwertyEditDistance preserves discounted transpositions without premature pruning", () => {
+  const d = qwertyEditDistance("kta", "cat", 1.8);
+  assert.ok(d < 1.8, `Expected qwertyEditDistance("kta", "cat", 1.8) < 1.8, got ${d}`);
+  const bin = buildSymSpellBinary(SAMPLE_FREQ, SAMPLE_BIGRAM);
+  const dict = new CompactSymSpell(bin);
+  const res = dict.suggestFastContextual("kta");
+  assert.ok(res.fixes.some((f) => f.replacement === "cat"), "Expected 'cat' suggestion for 'kta'");
+});
+
+test("ElectraEngine separates ignore hashes, honors punctuation boundaries, excludes user words, and chunks >510 tokens", async () => {
+  const bin = buildSymSpellBinary(SAMPLE_FREQ, SAMPLE_BIGRAM);
+  const symspell = new CompactSymSpell(bin);
+  const vocab = [
+    "[PAD]", "[UNK]", "[CLS]", "[SEP]",
+    "what", "is", "it", "a", "an", "apple", "cat", "acme", "safe", "save", "hello", "the",
+  ].join("\n");
+  const tokenizer = new WordPieceTokenizer(vocab, 512);
+
+  const fakeSession = {
+    async run(feeds: Record<string, { dims: readonly number[]; data: ArrayLike<number> | Float32Array }>) {
+      const [batch, seqLen] = feeds.input_ids.dims;
+      const logits = new Float32Array(batch * seqLen * 2);
+      const ids = feeds.input_ids.data as BigInt64Array;
+      for (let b = 0; b < batch; b++) {
+        for (let i = 0; i < seqLen; i++) {
+          const id = Number(ids[b * seqLen + i]);
+          // High error score on "acme" (11) and "safe" (12)
+          const isBad = id === 11 || id === 12;
+          logits[(b * seqLen + i) * 2] = isBad ? -1.2 : 2.0;
+          logits[(b * seqLen + i) * 2 + 1] = isBad ? 1.2 : -2.0;
+        }
+      }
+      return {
+        logits: { dims: [batch, seqLen, 2], data: logits },
+      };
+    },
+  };
+
+  const engine = new ElectraEngine(
+    fakeSession,
+    { createTensor: (_t, data, dims) => ({ dims, data }) },
+    tokenizer,
+    symspell,
+  );
+
+  // 1. Distinct ignore hashes for "a apple an cat"
+  const pairText = "a apple an cat";
+  const pairIssues = await engine.check(pairText);
+  assert.equal(pairIssues.length, 2);
+  assert.notEqual(pairIssues[0].contextHash, pairIssues[1].contextHash);
+  const afterIgnoreOne = await engine.check(pairText, {
+    isIgnoredHash: (h) => h === pairIssues[0].contextHash,
+  });
+  assert.equal(afterIgnoreOne.length, 1);
+  assert.equal(pairText.slice(afterIgnoreOne[0].start, afterIgnoreOne[0].end), "an");
+
+  // 2. Punctuation boundary blocks cross-sentence repeat false positives
+  const crossSentence = "What is it? It is a cat.";
+  assert.equal((await engine.check(crossSentence)).length, 0);
+  const realRepeat = "hello hello";
+  const repeatIssues = await engine.check(realRepeat);
+  assert.equal(repeatIssues.length, 1);
+  assert.equal(repeatIssues[0].fixes[0]?.replacement, "");
+
+  // 3. Adding "Acme" clears its underline completely instead of flipping to grammar
+  const acmeText = "Acme works.";
+  assert.equal((await engine.check(acmeText))[0]?.kind, "spelling");
+  engine.addWord("Acme");
+  assert.equal((await engine.check(acmeText)).length, 0);
+
+  // 4. Text beyond 510 WordPiece tokens still detects "safe" past token 511
+  const prefix = "hello ".repeat(530); // >530 tokens
+  const longText = `${prefix}safe.`;
+  const longIssues = await engine.check(longText);
+  const tailIssue = longIssues.find((i) => longText.slice(i.start, i.end) === "safe");
+  assert.ok(tailIssue, "Expected error past token 510 to be scored and mapped");
+  assert.equal(tailIssue.start, prefix.length);
+  assert.equal(tailIssue.end, prefix.length + 4);
+});
+
+test("getAnthropicMaxTokens preserves model-specific output ceilings", () => {
+  assert.equal(getAnthropicMaxTokens("claude-sonnet-4-6"), 128_000);
+  assert.equal(getAnthropicMaxTokens("claude-opus-4-6"), 128_000);
+  assert.equal(getAnthropicMaxTokens("claude-sonnet-4-5-20250929"), 64_000);
+  assert.equal(getAnthropicMaxTokens("claude-opus-4-1"), 32_000);
+  assert.equal(getAnthropicMaxTokens("claude-3-haiku-20240307"), 4096);
+  assert.equal(getAnthropicMaxTokens("custom-unknown-model"), 4096);
+});
+

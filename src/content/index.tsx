@@ -11,14 +11,100 @@ interface MountOptions {
   initialCommand?: string | null;
 }
 
+interface BootstrapShortcut {
+  key: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+  action: string;
+}
+
 let mounted = false;
 let pendingMount: MountOptions | null = null;
 let waitingForBody = false;
+let directShortcut: BootstrapShortcut | null = null;
+let dropdownShortcut: BootstrapShortcut = {
+  key: 'd',
+  ctrl: false,
+  alt: true,
+  shift: true,
+  meta: false,
+  action: 'toggle_menu',
+};
+
+const SHORTCUT_KEYS = [
+  'shortcutKey',
+  'shortcutCtrl',
+  'shortcutAlt',
+  'shortcutShift',
+  'shortcutMeta',
+  'shortcutAction',
+  'dropdownShortcutKey',
+  'dropdownShortcutCtrl',
+  'dropdownShortcutAlt',
+  'dropdownShortcutShift',
+  'dropdownShortcutMeta',
+];
+
+function loadBootstrapShortcuts() {
+  chrome.storage.local
+    .get(SHORTCUT_KEYS)
+    .then((res: Record<string, unknown>) => {
+      if (mounted) return;
+      if (typeof res.shortcutKey === 'string' && res.shortcutKey) {
+        directShortcut = {
+          key: res.shortcutKey.toLowerCase(),
+          ctrl: !!res.shortcutCtrl,
+          alt: !!res.shortcutAlt,
+          shift: !!res.shortcutShift,
+          meta: !!res.shortcutMeta,
+          action: (res.shortcutAction as string) || 'fix_spelling',
+        };
+      } else {
+        directShortcut = null;
+      }
+      dropdownShortcut = {
+        key: (typeof res.dropdownShortcutKey === 'string' && res.dropdownShortcutKey
+          ? res.dropdownShortcutKey
+          : 'd'
+        ).toLowerCase(),
+        ctrl: !!res.dropdownShortcutCtrl,
+        alt: res.dropdownShortcutAlt !== undefined ? !!res.dropdownShortcutAlt : true,
+        shift: res.dropdownShortcutShift !== undefined ? !!res.dropdownShortcutShift : true,
+        meta: !!res.dropdownShortcutMeta,
+        action: 'toggle_menu',
+      };
+    })
+    .catch(() => {});
+}
+
+function handleBootstrapStorageChange(
+  changes: Record<string, chrome.storage.StorageChange>,
+  areaName: string,
+) {
+  if (areaName !== 'local' || mounted) return;
+  if (SHORTCUT_KEYS.some((k) => k in changes)) {
+    loadBootstrapShortcuts();
+  }
+}
+
+function matchesBootstrapShortcut(e: KeyboardEvent, sc: BootstrapShortcut): boolean {
+  return (
+    !!sc.key &&
+    e.ctrlKey === sc.ctrl &&
+    e.altKey === sc.alt &&
+    e.shiftKey === sc.shift &&
+    e.metaKey === sc.meta &&
+    e.key?.toLowerCase() === sc.key
+  );
+}
 
 function detachBootstrapListeners() {
   window.removeEventListener('focusin', handleFocusIn, true);
   window.removeEventListener('keydown', handleKeyDown, true);
   chrome.runtime.onMessage.removeListener(handleCommand);
+  chrome.storage.onChanged.removeListener(handleBootstrapStorageChange);
   if (waitingForBody) {
     document.removeEventListener('DOMContentLoaded', flushPendingMount);
     waitingForBody = false;
@@ -128,14 +214,12 @@ function handleFocusIn(e: FocusEvent) {
 }
 
 function handleKeyDown(e: KeyboardEvent) {
-  // Default dropdown shortcut fallback (Alt+Shift+D) before the app is mounted.
-  if (
-    e.altKey &&
-    e.shiftKey &&
-    !e.ctrlKey &&
-    !e.metaKey &&
-    e.key?.toLowerCase() === 'd'
-  ) {
+  if (directShortcut && matchesBootstrapShortcut(e, directShortcut)) {
+    e.preventDefault();
+    mount({ initialCommand: directShortcut.action });
+    return;
+  }
+  if (matchesBootstrapShortcut(e, dropdownShortcut)) {
     e.preventDefault();
     mount({ initialCommand: 'toggle_menu' });
   }
@@ -159,6 +243,8 @@ const initialActive = resolveDeepActiveElement();
 if (initialActive && isEditableElement(initialActive)) {
   mount({ initialTarget: initialActive });
 } else {
+  loadBootstrapShortcuts();
+  chrome.storage.onChanged.addListener(handleBootstrapStorageChange);
   window.addEventListener('focusin', handleFocusIn, { capture: true, passive: true });
   window.addEventListener('keydown', handleKeyDown, true);
   chrome.runtime.onMessage.addListener(handleCommand);

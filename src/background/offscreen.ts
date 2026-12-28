@@ -165,33 +165,42 @@ async function initWorker(
   words: string[],
   ignoredHashes: string[],
 ): Promise<WorkerReply> {
-  let reply: WorkerReply;
-  if (engine === "electra") {
-    const { modelBytes, vocabText, symspellBytes } = await loadNeuralPackBuffers();
-    reply = await callWorker(
-      "electra",
-      {
-        type: "INIT",
-        ortBaseUrl: chrome.runtime.getURL(""),
-        modelBytes,
-        vocabText,
-        symspellBytes,
-        words,
-        ignoredHashes,
-      },
-      [modelBytes, symspellBytes],
-    );
-  } else {
-    const wasmUrl = chrome.runtime.getURL("harper_wasm_bg.wasm");
-    reply = await callWorker("harper", { type: "INIT", wasmUrl, words, ignoredHashes });
-  }
+  try {
+    let reply: WorkerReply;
+    if (engine === "electra") {
+      const { modelBytes, vocabText, symspellBytes } = await loadNeuralPackBuffers();
+      reply = await callWorker(
+        "electra",
+        {
+          type: "INIT",
+          ortBaseUrl: chrome.runtime.getURL(""),
+          modelBytes,
+          vocabText,
+          symspellBytes,
+          words,
+          ignoredHashes,
+        },
+        [modelBytes, symspellBytes],
+      );
+    } else {
+      const wasmUrl = chrome.runtime.getURL("harper_wasm_bg.wasm");
+      reply = await callWorker("harper", { type: "INIT", wasmUrl, words, ignoredHashes });
+    }
 
-  if (reply.success) {
-    workerInitialized = true;
-  } else {
+    if (reply.success) {
+      workerInitialized = true;
+    } else {
+      terminateWorker();
+    }
+    return reply;
+  } catch (err) {
     terminateWorker();
+    return {
+      id: 0,
+      success: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
-  return reply;
 }
 
 async function handleMessage(msg: OffscreenMessage): Promise<WorkerReply & { skipped?: boolean }> {

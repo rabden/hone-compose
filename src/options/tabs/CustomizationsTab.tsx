@@ -1,15 +1,11 @@
-import { useEffect, useState } from "react";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { SwitchCardGroup } from "@/components/ui/switch-card";
 import { RadioCardGroup } from "@/components/ui/radio-card";
 import { Button } from "@/components/ui/button";
-import {
-  deleteNeuralPack,
-  downloadNeuralPack,
-  getNeuralPackStatus,
-  type NeuralDownloadProgress,
-  type NeuralPackStatus,
+import type {
+  NeuralDownloadProgress,
+  NeuralPackStatus,
 } from "@/background/neural/model-store";
 
 export type ProofreadEngineSetting = "harper" | "electra";
@@ -24,7 +20,13 @@ interface CustomizationsTabProps {
   liveProofread: boolean;
   setLiveProofread: (val: boolean) => void;
   proofreadEngine: ProofreadEngineSetting;
-  setProofreadEngine: (val: ProofreadEngineSetting) => void;
+  onSelectProofreadEngine: (val: ProofreadEngineSetting) => void | Promise<void>;
+  packStatus: NeuralPackStatus;
+  downloadProgress: NeuralDownloadProgress | null;
+  isRemovingPack: boolean;
+  packError: string | null;
+  onDownloadNeuralPack: () => void | Promise<void>;
+  onDeleteNeuralPack: () => void | Promise<void>;
   historyLimit: number;
   setHistoryLimit: (val: number) => void;
 }
@@ -52,42 +54,18 @@ export default function CustomizationsTab({
   liveProofread,
   setLiveProofread,
   proofreadEngine,
-  setProofreadEngine,
+  onSelectProofreadEngine,
+  packStatus,
+  downloadProgress,
+  isRemovingPack,
+  packError,
+  onDownloadNeuralPack,
+  onDeleteNeuralPack,
   historyLimit,
   setHistoryLimit,
 }: CustomizationsTabProps) {
-  const [packStatus, setPackStatus] = useState<NeuralPackStatus>({ ready: false, totalBytes: 0 });
-  const [downloadProgress, setDownloadProgress] = useState<NeuralDownloadProgress | null>(null);
-  const [packError, setPackError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void getNeuralPackStatus().then(setPackStatus);
-  }, []);
-
   const isDownloading = downloadProgress !== null && downloadProgress.stage !== "done";
-
-  const handleDownload = async () => {
-    setPackError(null);
-    setDownloadProgress({ stage: "model", percent: 1 });
-    try {
-      const next = await downloadNeuralPack((p) => setDownloadProgress(p));
-      setPackStatus(next);
-      setProofreadEngine("electra");
-      setDownloadProgress(null);
-    } catch (err) {
-      setPackError(err instanceof Error ? err.message : String(err));
-      setDownloadProgress(null);
-    }
-  };
-
-  const handleDelete = async () => {
-    setPackError(null);
-    await deleteNeuralPack();
-    setPackStatus({ ready: false, totalBytes: 0 });
-    if (proofreadEngine === "electra") {
-      setProofreadEngine("harper");
-    }
-  };
+  const isBusy = isDownloading || isRemovingPack;
 
   return (
     <div className="flex flex-col gap-10 animate-in fade-in duration-500 w-full py-4 mx-auto max-w-4xl">
@@ -201,13 +179,9 @@ export default function CustomizationsTab({
               <RadioCardGroup
                 value={proofreadEngine}
                 onValueChange={(value) => {
+                  if (isBusy) return;
                   const next: ProofreadEngineSetting = value === "electra" ? "electra" : "harper";
-                  if (next === "electra" && !packStatus.ready) {
-                    setPackError("Download the neural pack below to enable ELECTRA-Small.");
-                    return;
-                  }
-                  setPackError(null);
-                  setProofreadEngine(next);
+                  void onSelectProofreadEngine(next);
                 }}
                 options={[
                   {
@@ -231,26 +205,28 @@ export default function CustomizationsTab({
                 <span className="text-[11px] text-muted-foreground">
                   {isDownloading
                     ? `${STAGE_LABEL[downloadProgress.stage]} (${downloadProgress.percent}%)`
-                    : packStatus.ready
-                      ? `Neural pack ready (${formatMB(packStatus.totalBytes)} cached locally)`
-                      : "Neural pack not downloaded (~20 MB download)"}
+                    : isRemovingPack
+                      ? "Removing neural pack…"
+                      : packStatus.ready
+                        ? `Neural pack ready (${formatMB(packStatus.totalBytes)} cached locally)`
+                        : "Neural pack not downloaded (~20 MB download)"}
                 </span>
                 <div className="flex items-center gap-2">
                   {packStatus.ready ? (
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={isDownloading}
-                      onClick={() => void handleDelete()}
+                      disabled={isBusy}
+                      onClick={() => void onDeleteNeuralPack()}
                     >
-                      Remove pack
+                      {isRemovingPack ? "Removing…" : "Remove pack"}
                     </Button>
                   ) : (
                     <Button
                       variant="default"
                       size="sm"
-                      disabled={isDownloading}
-                      onClick={() => void handleDownload()}
+                      disabled={isBusy}
+                      onClick={() => void onDownloadNeuralPack()}
                     >
                       {isDownloading ? `${downloadProgress.percent}%` : "Download & Enable"}
                     </Button>

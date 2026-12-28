@@ -418,3 +418,77 @@ test("long sentences (41+ words) do not suppress spelling or capitalization issu
     await (await background.getLinter()).dispose();
   }
 });
+
+test("masking >28-char unknown words emits no artificial whitespace fixes and hashes original text", { timeout: 10000 }, async (t) => {
+  stubChrome(t);
+  const background = await freshBackground();
+  try {
+    const longUnknown = "q".repeat(29);
+    const text = `This is a ${longUnknown} test.`;
+    const issues = await background.lintForIssues(text);
+    assert.equal(issues.length, 0, `Expected no masked-word whitespace fix, got ${JSON.stringify(issues)}`);
+  } finally {
+    await (await background.getLinter()).dispose();
+  }
+});
+
+test("offscreen-client falls back to bundled Harper when cached ELECTRA fails to initialize", async (t) => {
+  const local = stubChrome(t, {});
+  await (local as unknown as { set: (u: object) => Promise<void> }).set({ proofreadEngine: "electra" });
+
+  // Simulate cached manifest present in Cache API so resolveActiveEngine picks "electra"
+  const prevCachesDesc = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    writable: true,
+    value: {
+      open: async () => ({
+        match: async () => ({ ok: true }),
+      }),
+    },
+  });
+  t.after(() => {
+    if (prevCachesDesc) {
+      Object.defineProperty(globalThis, "caches", prevCachesDesc);
+    } else {
+      delete (globalThis as { caches?: unknown }).caches;
+    }
+  });
+
+  const attemptedEngines: string[] = [];
+  Object.assign(chrome.runtime, {
+    lastError: undefined,
+    sendMessage: (message: Record<string, unknown>, callback?: (r: object) => void) => {
+      if (message.target === "offscreen") {
+        attemptedEngines.push(String(message.engine));
+        if (message.engine === "electra") {
+          queueMicrotask(() => callback?.({ success: false, error: "Corrupt ONNX cache" }));
+          return;
+        }
+        if (message.engine === "harper") {
+          queueMicrotask(() => callback?.({
+            success: true,
+            issues: [{ start: 0, end: 3, kind: "spelling", category: "Spelling", message: "Typo", fixes: [] }],
+          }));
+          return;
+        }
+      }
+      callback?.({ success: false, error: "Unexpected message" });
+    },
+  });
+
+  Object.assign(chrome, {
+    offscreen: {
+      Reason: { WORKERS: "WORKERS" },
+      createDocument: async () => {},
+      closeDocument: async () => {},
+    },
+  });
+
+  const client = await import(`../src/background/offscreen-client.ts?test=${moduleId++}`);
+  const issues = await client.lintForIssues("teh cat");
+  assert.deepEqual(attemptedEngines, ["electra", "harper"]);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].start, 0);
+});
+

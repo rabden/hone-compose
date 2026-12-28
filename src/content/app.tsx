@@ -114,6 +114,7 @@ export default function App({
   const registryRef = useRef<ActionRegistry | null>(null);
   const actionsLoadedRef = useRef(false);
   const actionsLoadingRef = useRef<Promise<void> | null>(null);
+  const actionsLoadSeqRef = useRef(0);
   const hasAdoptedInitialRef = useRef(false);
   const hasHandledInitialCommandRef = useRef(false);
   const focusedActionIdxRef = useRef(0);
@@ -185,18 +186,22 @@ export default function App({
 
   // ── Lazily load actions from registry when menu or an AI action is used ──
   const reloadActions = useCallback(async () => {
-    const registry = registryRef.current ?? new ActionRegistry();
-    registryRef.current = registry;
-    await registry.loadActions();
+    const seq = ++actionsLoadSeqRef.current;
+    const nextRegistry = new ActionRegistry();
+    await nextRegistry.loadActions();
+    if (seq !== actionsLoadSeqRef.current) return;
+    registryRef.current = nextRegistry;
     actionsLoadedRef.current = true;
-    setActions(registry.getAll());
+    setActions(nextRegistry.getAll());
   }, []);
 
   const ensureActionsLoaded = useCallback(() => {
     if (actionsLoadedRef.current) return Promise.resolve();
     if (actionsLoadingRef.current) return actionsLoadingRef.current;
     const promise = reloadActions().finally(() => {
-      actionsLoadingRef.current = null;
+      if (actionsLoadingRef.current === promise) {
+        actionsLoadingRef.current = null;
+      }
     });
     actionsLoadingRef.current = promise;
     return promise;
@@ -582,10 +587,15 @@ export default function App({
 
   // ── AI action dispatcher ──
   const executeAIAction = useCallback(
-    (action: string, overrideInference?: InferredSelection, extraParams?: Record<string, string>) => {
-      const ctx = activeContextRef.current;
+    (
+      action: string,
+      overrideInference?: InferredSelection,
+      extraParams?: Record<string, string>,
+      fallbackCtx?: ActiveContext | null,
+    ) => {
+      const ctx = activeContextRef.current ?? fallbackCtx ?? null;
       const adapter = ctx?.adapter;
-      if (!adapter) {
+      if (!adapter || !adapter.getElement().isConnected) {
         showToast("No editable text found", "error");
         return;
       }
@@ -702,13 +712,25 @@ export default function App({
   );
 
   const triggerAIAction = useCallback(
-    (action: string, overrideInference?: InferredSelection, extraParams?: Record<string, string>) => {
-      void ensureActionsLoaded();
+    async (action: string, overrideInference?: InferredSelection, extraParams?: Record<string, string>) => {
       if (action === "tone_reading_level" && !extraParams?.grade_level) {
+        void ensureActionsLoaded();
         setPendingActionOverride({ actionId: action, override: overrideInference });
         return;
       }
-      
+
+      const initiatingCtx = activeContextRef.current;
+      const initiatingEl = initiatingCtx?.adapter?.getElement() ?? null;
+      if (!actionsLoadedRef.current) {
+        await ensureActionsLoaded();
+      }
+
+      const currentCtx = activeContextRef.current;
+      const revalidatedFallback =
+        !currentCtx && initiatingCtx?.adapter && initiatingEl?.isConnected
+          ? initiatingCtx
+          : null;
+
       if (isAiProcessingRef.current || loadingActionIdRef.current) {
         const handler = registryRef.current?.get(action);
         setIsMenuOpen(true);
@@ -721,7 +743,7 @@ export default function App({
         setRevealMenuOverride(false);
         return;
       }
-      executeAIAction(action, overrideInference, extraParams);
+      executeAIAction(action, overrideInference, extraParams, revalidatedFallback);
     },
     [ensureActionsLoaded, executeAIAction, setPendingActionOverride],
   );
@@ -969,19 +991,24 @@ export default function App({
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("focusout", onFocusOut, true);
 
-    // Adopt the element that triggered lazy mount (or an already-focused field
-    // when Hone loaded) so the first click/focus activates immediately.
+    // Adopt the current focused editable element (falling back to initialTarget
+    // only while it still represents current focus).
     if (!activeContextRef.current) {
+      const deepActive = resolveDeepActiveElement();
       let active: Element | null = null;
-      if (!hasAdoptedInitialRef.current) {
-        hasAdoptedInitialRef.current = true;
-        if (initialTarget && initialTarget.isConnected) {
-          active = initialTarget;
-        }
+      if (deepActive && isEditableElement(deepActive)) {
+        active = deepActive;
+      } else if (
+        !hasAdoptedInitialRef.current &&
+        initialTarget &&
+        initialTarget.isConnected &&
+        (!deepActive ||
+          deepActive === initialTarget ||
+          initialTarget.contains(deepActive))
+      ) {
+        active = initialTarget;
       }
-      if (!active) {
-        active = resolveDeepActiveElement();
-      }
+      hasAdoptedInitialRef.current = true;
       if (active && isEditableElement(active)) {
         onFocusIn({ composedPath: () => [active], target: active } as unknown as FocusEvent);
       }
@@ -1090,6 +1117,7 @@ export default function App({
       if (checkRaf) return;
       checkRaf = requestAnimationFrame(() => {
         checkRaf = 0;
+        if (activeContextRef.current?.adapter !== activeAdapter) return;
         // isConnected, not document.contains: an editor inside a shadow root (X chat)
         // is connected but never "contained" by the document.
         if (!el.isConnected) {

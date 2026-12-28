@@ -50,6 +50,13 @@ import ApiProvidersTab from "./tabs/ApiProvidersTab";
 import KeyBindingsTab from "./tabs/KeyBindingsTab";
 import HistoryTab from "./tabs/HistoryTab";
 import ActionsStudioTab from "./tabs/ActionsStudioTab";
+import {
+  deleteNeuralPack,
+  downloadNeuralPack,
+  getNeuralPackStatus,
+  type NeuralDownloadProgress,
+  type NeuralPackStatus,
+} from "@/background/neural/model-store";
 
 interface HistoryItem {
   id: string;
@@ -203,11 +210,15 @@ export default function Options() {
   const [enableProviderFallback, setEnableProviderFallback] = useState(true);
   const [liveProofread, setLiveProofread] = useState(true);
   const [proofreadEngine, setProofreadEngine] = useState<"harper" | "electra">("harper");
+  const [packStatus, setPackStatus] = useState<NeuralPackStatus>({ ready: false, totalBytes: 0 });
+  const [downloadProgress, setDownloadProgress] = useState<NeuralDownloadProgress | null>(null);
+  const [isRemovingPack, setIsRemovingPack] = useState(false);
+  const [packError, setPackError] = useState<string | null>(null);
+  const downloadingRef = useRef(false);
+  const removingRef = useRef(false);
 
   // History limit
   const [historyLimit, setHistoryLimit] = useState(1000);
-
-  // History & Toast status states
 
   // History & Toast status states
   const [history, setHistory] = useState<HistoryItem[]>([]);
@@ -253,6 +264,11 @@ export default function Options() {
 
   // Fetch initial settings from local storage
   useEffect(() => {
+    let active = true;
+    void getNeuralPackStatus().then((status) => {
+      if (active) setPackStatus(status);
+    });
+
     chrome.storage.local
       .get([
         "activeProvider",
@@ -290,6 +306,7 @@ export default function Options() {
         "history",
       ])
       .then((res: Record<string, unknown>) => {
+        if (!active) return;
         const r = res as Record<string, string | undefined>;
         if (r.activeProvider) setActiveProvider(r.activeProvider);
 
@@ -323,12 +340,12 @@ export default function Options() {
 
         if (r.dropdownShortcutKey !== undefined)
           setDropdownShortcutKey(r.dropdownShortcutKey);
-        setDropdownShortcutCtrl(!!res.dropdownShortcutCtrl);
         setDropdownShortcutAlt(
           res.dropdownShortcutAlt !== undefined
             ? !!res.dropdownShortcutAlt
             : true,
         );
+        setDropdownShortcutCtrl(!!res.dropdownShortcutCtrl);
         setDropdownShortcutShift(
           res.dropdownShortcutShift !== undefined
             ? !!res.dropdownShortcutShift
@@ -347,6 +364,8 @@ export default function Options() {
             ? Math.min(2000, Math.max(200, Math.round(res.historyLimit)))
             : 1000,
         );
+
+        initialLoadComplete.current = true;
 
         getHistory().then(async (existingDBHistory) => {
           let finalHistory = existingDBHistory;
@@ -375,10 +394,102 @@ export default function Options() {
             // Malformed URL — stay on the list.
           }
         }).catch((err) => console.error("Failed to load history from IndexedDB:", err));
-      });
+      })
+      .catch(console.error);
     loadCustomActions().then(setCustomActions);
     loadAllActionConfigs().then(setActionConfigs);
-      initialLoadComplete.current = true;
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Keep profile-wide engine preference & cached pack status synced across Options pages
+  useEffect(() => {
+    const onStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (areaName !== "local" || !("proofreadEngine" in changes)) return;
+      const next = changes.proofreadEngine?.newValue;
+      setProofreadEngine(next === "electra" ? "electra" : "harper");
+      void getNeuralPackStatus().then(setPackStatus);
+    };
+    chrome.storage.onChanged.addListener(onStorageChange);
+    return () => chrome.storage.onChanged.removeListener(onStorageChange);
+  }, []);
+
+  const handleSelectProofreadEngine = useCallback(
+    async (next: "harper" | "electra") => {
+      if (next === "electra") {
+        const currentPack = packStatus.ready ? packStatus : await getNeuralPackStatus();
+        if (!currentPack.ready) {
+          setPackStatus(currentPack);
+          setPackError("Download the neural pack below to enable ELECTRA-Small.");
+          return;
+        }
+      }
+      setPackError(null);
+      try {
+        await chrome.storage.local.set({ proofreadEngine: next });
+        setProofreadEngine(next);
+      } catch (err) {
+        setPackError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [packStatus],
+  );
+
+  const handleDownloadNeuralPack = useCallback(async () => {
+    if (downloadingRef.current || removingRef.current) return;
+    downloadingRef.current = true;
+    setPackError(null);
+    setDownloadProgress({ stage: "model", percent: 1 });
+    try {
+      const next = await downloadNeuralPack((p) => setDownloadProgress(p));
+      setPackStatus(next);
+      setDownloadProgress(null);
+      try {
+        await chrome.storage.local.set({ proofreadEngine: "electra" });
+        setProofreadEngine("electra");
+      } catch (persistErr) {
+        setPackError(
+          persistErr instanceof Error
+            ? `Model downloaded, but failed to save preference: ${persistErr.message}`
+            : "Model downloaded, but failed to save preference.",
+        );
+      }
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : String(err));
+      setDownloadProgress(null);
+    } finally {
+      downloadingRef.current = false;
+    }
+  }, []);
+
+  const handleDeleteNeuralPack = useCallback(async () => {
+    if (downloadingRef.current || removingRef.current) return;
+    removingRef.current = true;
+    setIsRemovingPack(true);
+    setPackError(null);
+    try {
+      await deleteNeuralPack();
+      setPackStatus({ ready: false, totalBytes: 0 });
+      try {
+        await chrome.storage.local.set({ proofreadEngine: "harper" });
+        setProofreadEngine("harper");
+      } catch (persistErr) {
+        setPackError(
+          persistErr instanceof Error
+            ? `Pack removed, but failed to save Harper preference: ${persistErr.message}`
+            : "Pack removed, but failed to save Harper preference.",
+        );
+      }
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : String(err));
+    } finally {
+      removingRef.current = false;
+      setIsRemovingPack(false);
+    }
   }, []);
 
   // Realtime history updates — listen for messages from service worker + visibility change
@@ -449,7 +560,7 @@ export default function Options() {
     deepseekModel,
   ]);
 
-  // Auto-save shortcut & appearance settings on change
+  // Auto-save shortcut & appearance settings on change (proofreadEngine is saved explicitly)
   useEffect(() => {
     if (!initialLoadComplete.current) return;
     chrome.storage.local
@@ -469,7 +580,6 @@ export default function Options() {
         previewInCard,
         enableProviderFallback,
         liveProofread,
-        proofreadEngine,
         historyLimit,
       })
       .catch(console.error);
@@ -489,7 +599,6 @@ export default function Options() {
     previewInCard,
     enableProviderFallback,
     liveProofread,
-    proofreadEngine,
     historyLimit,
   ]);
 
@@ -806,7 +915,13 @@ export default function Options() {
                     liveProofread={liveProofread}
                     setLiveProofread={setLiveProofread}
                     proofreadEngine={proofreadEngine}
-                    setProofreadEngine={setProofreadEngine}
+                    onSelectProofreadEngine={handleSelectProofreadEngine}
+                    packStatus={packStatus}
+                    downloadProgress={downloadProgress}
+                    isRemovingPack={isRemovingPack}
+                    packError={packError}
+                    onDownloadNeuralPack={handleDownloadNeuralPack}
+                    onDeleteNeuralPack={handleDeleteNeuralPack}
                     historyLimit={historyLimit}
                     setHistoryLimit={setHistoryLimit}
                   />

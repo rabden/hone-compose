@@ -50,10 +50,18 @@ export function extractWordSpans(text: string): WordSpan[] {
   return out;
 }
 
-function stableContextHash(kind: string, text: string, start: number, end: number): string {
+function stableContextHash(
+  ruleId: string,
+  text: string,
+  start: number,
+  end: number,
+): string {
   const ctxStart = Math.max(0, start - 16);
   const ctxEnd = Math.min(text.length, end + 16);
-  const key = `${kind}:${text.slice(ctxStart, ctxEnd).toLowerCase()}`;
+  const relStart = start - ctxStart;
+  const relEnd = end - ctxStart;
+  const flagged = text.slice(start, end).toLowerCase();
+  const key = `${ruleId}:${relStart}-${relEnd}:${flagged}:${text.slice(ctxStart, ctxEnd).toLowerCase()}`;
   let h = 0x811c9dc5;
   for (let i = 0; i < key.length; i++) {
     h ^= key.charCodeAt(i);
@@ -308,20 +316,134 @@ export class ElectraEngine {
     return scored.map((s) => s.fix);
   }
 
+  private scoreChunkRanges(text: string): { start: number; end: number; enc: ReturnType<WordPieceTokenizer["encode"]> }[] {
+    const out: { start: number; end: number; enc: ReturnType<WordPieceTokenizer["encode"]> }[] = [];
+
+    const pushRange = (start: number, end: number) => {
+      while (start < end && /\s/.test(text[start])) start++;
+      while (end > start && /\s/.test(text[end - 1])) end--;
+      if (end <= start) return;
+
+      const enc = this.tokenizer.encode(text.slice(start, end));
+      if (!enc.truncated) {
+        out.push({ start, end, enc });
+        return;
+      }
+
+      // Find the last clean whitespace split before the midpoint (or before truncation)
+      const mid = start + Math.floor((end - start) / 2);
+      let splitAt = -1;
+      for (let i = mid; i > start; i--) {
+        if (/\s/.test(text[i])) {
+          splitAt = i;
+          break;
+        }
+      }
+      if (splitAt < 0) {
+        for (let i = mid + 1; i < end; i++) {
+          if (/\s/.test(text[i])) {
+            splitAt = i;
+            break;
+          }
+        }
+      }
+      if (splitAt > start && splitAt < end) {
+        pushRange(start, splitAt);
+        pushRange(splitAt + 1, end);
+        return;
+      }
+
+      // Single unbroken token >510 subwords: split roughly in half so we never loop infinitely.
+      if (end - start > 1) {
+        pushRange(start, mid);
+        pushRange(mid, end);
+      } else {
+        out.push({ start, end, enc });
+      }
+    };
+
+    // Pre-split on sentence/paragraph breaks around ~1,500 chars so chunks stay well below 512 tokens.
+    let chunkStart = 0;
+    let lastBoundary = -1;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === "\n" || ((ch === "." || ch === "!" || ch === "?") && (i + 1 >= text.length || /\s/.test(text[i + 1])))) {
+        lastBoundary = i + 1;
+      }
+      if (i - chunkStart >= 1500) {
+        let split = lastBoundary > chunkStart ? lastBoundary : -1;
+        if (split < 0) {
+          for (let j = i; j > chunkStart; j--) {
+            if (/\s/.test(text[j])) {
+              split = j + 1;
+              break;
+            }
+          }
+        }
+        if (split > chunkStart) {
+          pushRange(chunkStart, split);
+          chunkStart = split;
+          lastBoundary = -1;
+        }
+      }
+    }
+    if (chunkStart < text.length) {
+      pushRange(chunkStart, text.length);
+    }
+    return out;
+  }
+
   async check(
     text: string,
     opts?: { densityGuard?: boolean; isIgnoredHash?: (hash: string | undefined) => boolean },
   ): Promise<ProofreadIssue[]> {
     if (!text || !text.trim()) return [];
-    const enc = this.tokenizer.encode(text);
-    const seqLen = enc.inputIds.length;
-    if (seqLen <= 2) return [];
+    const chunks = this.scoreChunkRanges(text);
+    if (chunks.length === 0) return [];
 
-    const probs = await this.runBatch(1, seqLen, enc.inputIds, enc.attentionMask, enc.tokenTypeIds);
-    if (!probs) return [];
+    const wordSpans = extractWordSpans(text);
+    if (wordSpans.length === 0) return [];
+
+    // Compute max error probability for every word span across its enclosing chunk.
+    const wordProbs = new Float32Array(wordSpans.length);
+    let wordCursor = 0;
+    for (const chunk of chunks) {
+      const seqLen = chunk.enc.inputIds.length;
+      if (seqLen <= 2) continue;
+      const probs = await this.runBatch(
+        1,
+        seqLen,
+        chunk.enc.inputIds,
+        chunk.enc.attentionMask,
+        chunk.enc.tokenTypeIds,
+      );
+      if (!probs) return [];
+
+      while (wordCursor < wordSpans.length && wordSpans[wordCursor].end <= chunk.start) {
+        wordCursor++;
+      }
+      let wi = wordCursor;
+      while (wi < wordSpans.length && wordSpans[wi].start < chunk.end) {
+        const span = wordSpans[wi];
+        let maxProb = wordProbs[wi];
+        for (let ti = 0; ti < chunk.enc.offsetStarts.length; ti++) {
+          const s = chunk.enc.offsetStarts[ti];
+          const e = chunk.enc.offsetEnds[ti];
+          if (s < e) {
+            const absS = chunk.start + s;
+            const absE = chunk.start + e;
+            if (absS < span.end && span.start < absE) {
+              const p = probs[ti];
+              if (p > maxProb) maxProb = p;
+            }
+          }
+        }
+        wordProbs[wi] = maxProb;
+        wi++;
+      }
+    }
 
     const isIgnored = opts?.isIgnoredHash ?? (() => false);
-    const wordSpans = extractWordSpans(text);
     const issues: ProofreadIssue[] = [];
     let rerankBudget = MAX_RERANK_BUDGET;
 
@@ -329,25 +451,28 @@ export class ElectraEngine {
       const span = wordSpans[wi];
       if (shouldSkipWord(span.text, text, span.start, span.end)) continue;
 
-      let maxProb = 0;
-      for (let ti = 0; ti < enc.offsetStarts.length; ti++) {
-        const s = enc.offsetStarts[ti];
-        const e = enc.offsetEnds[ti];
-        if (s < e && s < span.end && span.start < e) {
-          const p = probs[ti];
-          if (p > maxProb) maxProb = p;
-        }
-      }
+      const maxProb = wordProbs[wi];
+      const prevSpan = wi > 0 ? wordSpans[wi - 1] : undefined;
+      const nextSpan = wi + 1 < wordSpans.length ? wordSpans[wi + 1] : undefined;
+      const prevGapOk = !!prevSpan && /^\s+$/.test(text.slice(prevSpan.end, span.start));
+      const nextGapOk = !!nextSpan && /^\s+$/.test(text.slice(span.end, nextSpan.start));
+      const prevWord = prevGapOk ? prevSpan.text : undefined;
+      const nextWord = nextGapOk ? nextSpan.text : undefined;
 
-      const prevWord = wi > 0 ? wordSpans[wi - 1].text : undefined;
-      const nextWord = wi + 1 < wordSpans.length ? wordSpans[wi + 1].text : undefined;
-      const isKnown = this.symspell.contains(span.text);
-      const isCapitalized = span.text[0] === span.text[0].toUpperCase() && span.text[0] !== span.text[0].toLowerCase();
+      const isUserWord = this.symspell.isUserWord(span.text);
+      const isKnown = isUserWord || this.symspell.contains(span.text);
+      const isCapitalized =
+        span.text[0] === span.text[0].toUpperCase() && span.text[0] !== span.text[0].toLowerCase();
 
       if (!isKnown && span.text.length >= 2) {
-        const hash = stableContextHash("spelling", text, span.start, span.end);
+        const hash = stableContextHash("spell", text, span.start, span.end);
         if (isIgnored(hash)) continue;
-        const suggested = this.symspell.suggestFastContextual(span.text, prevWord, nextWord, 5);
+        const suggested = this.symspell.suggestFastContextual(
+          span.text,
+          prevSpan?.text,
+          nextSpan?.text,
+          5,
+        );
         let fixes = suggested.fixes;
         const isCloseTie = suggested.isCloseTie;
         const threshold = isCapitalized ? PROPER_NOUN_SPELL_THRESHOLD : LOWER_SPELL_THRESHOLD;
@@ -370,14 +495,11 @@ export class ElectraEngine {
       } else {
         const det = deterministicGrammarFix(span.text, prevWord, nextWord);
         if (det) {
-          const hash = stableContextHash("grammar", text, span.start, span.end);
+          const isDeleteRepeat = det.fixes[0]?.replacement === "";
+          const ruleId = isDeleteRepeat ? "det:repeat" : "det:a_an";
+          const start = isDeleteRepeat && prevSpan && prevGapOk ? prevSpan.end : span.start;
+          const hash = stableContextHash(ruleId, text, start, span.end);
           if (isIgnored(hash)) continue;
-          // For repeated words, expand span back to include the preceding space so removal is clean.
-          let start = span.start;
-          if (det.fixes[0]?.replacement === "" && wi > 0) {
-            const gap = text.slice(wordSpans[wi - 1].end, span.start);
-            if (/^\s+$/.test(gap)) start = wordSpans[wi - 1].end;
-          }
           issues.push({
             start,
             end: span.end,
@@ -388,14 +510,20 @@ export class ElectraEngine {
             contextHash: hash,
           });
         } else if (
+          !isUserWord &&
           maxProb >= GRAMMAR_THRESHOLD &&
           !(nextWord && nextWord.toLowerCase() === span.text.toLowerCase() && span.text.length >= 2)
         ) {
-          const hash = stableContextHash("grammar", text, span.start, span.end);
+          const hash = stableContextHash("neural:grammar", text, span.start, span.end);
           if (isIgnored(hash)) continue;
           let fixes: ProofreadFix[] = [];
           if (rerankBudget > 0 && span.text.length >= 2) {
-            const { fixes: cands } = this.symspell.suggestFastContextual(span.text, prevWord, nextWord, 4);
+            const { fixes: cands } = this.symspell.suggestFastContextual(
+              span.text,
+              prevSpan?.text,
+              nextSpan?.text,
+              4,
+            );
             if (cands.length > 0) {
               rerankBudget--;
               fixes = await this.rerankCandidates(text, span.start, span.end, cands, 0.35);

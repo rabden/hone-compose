@@ -133,6 +133,18 @@ export class ProofreadScheduler {
     }, delay);
   }
 
+  /** Restore any cached paragraph issues for unchanged text without scheduling a lint IPC. */
+  hydrateFromCache(text: string): void {
+    if (this.stopped) return;
+    this.cancelPending();
+    this.text = text;
+    this.paragraphs = proofreadParagraphs(text).map((paragraph) => ({
+      ...paragraph,
+      issues: cache.get(paragraph.lintText),
+    }));
+    this.emit();
+  }
+
   pause(): void {
     this.paused = true;
     this.cancelPending();

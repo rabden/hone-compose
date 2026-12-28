@@ -26,8 +26,20 @@ const configuredLinters = new WeakSet<Linter>();
 // "antidisestablishmentarianism" (28 chars).
 const LONG_WORD_RE = /[\p{L}']{29,}/gu;
 
+export function maskLongWordsWithRanges(text: string): {
+  text: string;
+  maskedRanges: { start: number; end: number }[];
+} {
+  const maskedRanges: { start: number; end: number }[] = [];
+  const masked = text.replace(LONG_WORD_RE, (match, offset: number) => {
+    maskedRanges.push({ start: offset, end: offset + match.length });
+    return " ".repeat(match.length);
+  });
+  return { text: masked, maskedRanges };
+}
+
 export function maskLongWords(text: string): string {
-  return text.replace(LONG_WORD_RE, (match) => " ".repeat(match.length));
+  return maskLongWordsWithRanges(text).text;
 }
 
 export async function ensureProofreadRules(linter: Linter): Promise<void> {
@@ -60,7 +72,7 @@ export async function runHarperLint(
     await loadProofreadState();
   }
   const checkIgnored = options?.isIgnoredHash ?? isIgnoredHash;
-  const lintText = maskLongWords(text);
+  const { text: lintText, maskedRanges } = maskLongWordsWithRanges(text);
 
   const lints = await linter.lint(lintText, { language: "plaintext" });
   if (!lints || lints.length === 0) return [];
@@ -68,14 +80,6 @@ export async function runHarperLint(
   const raw: RawLint[] = [];
   for (const lint of lints) {
     try {
-      let contextHash: string | undefined;
-      try {
-        contextHash = String(await linter.contextHash(lintText, lint));
-      } catch {
-        contextHash = undefined;
-      }
-      if (checkIgnored(contextHash)) continue;
-
       // Harper already exposes UTF-16 spans, including after astral/ZWJ characters.
       const span = lint.span();
       let offsets: { start: number; end: number };
@@ -84,6 +88,19 @@ export async function runHarperLint(
       } finally {
         if (typeof span.free === "function") span.free();
       }
+      // Drop artificial whitespace/formatting lints induced by masking >28-char tokens.
+      if (maskedRanges.some((r) => r.start < offsets.end && offsets.start < r.end)) {
+        continue;
+      }
+
+      let contextHash: string | undefined;
+      try {
+        contextHash = String(await linter.contextHash(text, lint));
+      } catch {
+        contextHash = undefined;
+      }
+      if (checkIgnored(contextHash)) continue;
+
       const suggestions = lint.suggestions().map((s) => {
         try {
           return {

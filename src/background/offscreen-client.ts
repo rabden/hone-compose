@@ -199,25 +199,72 @@ async function sendInitLint(
   });
 }
 
+async function runEngineWarmup(engine: ProofreadEngineId): Promise<void> {
+  await loadProofreadState();
+  await ensureOffscreenDocument();
+  const reply = await sendToOffscreen({
+    type: "OFFSCREEN_WARMUP",
+    engine,
+    words: getDictionaryWords(),
+    ignoredHashes: getIgnoredLintHashes(),
+  });
+  if (reply.success !== true) {
+    throw new Error(reply.error || "Offscreen linter warmup failed.");
+  }
+  offscreenWarm = true;
+  warmEngine = engine;
+}
+
+async function runEngineLint(
+  engine: ProofreadEngineId,
+  text: string,
+  densityGuard: boolean,
+): Promise<ProofreadIssue[]> {
+  await ensureOffscreenDocument();
+
+  const needInit = !offscreenWarm || warmEngine !== engine;
+  let reply: OffscreenReply;
+  try {
+    reply = needInit
+      ? await sendInitLint(engine, text, densityGuard)
+      : await sendToOffscreen({ type: "OFFSCREEN_LINT", engine, text, densityGuard });
+  } catch (err) {
+    if (!isMissingReceiverError(err)) throw err;
+    offscreenWarm = false;
+    warmEngine = null;
+    await ensureOffscreenDocument();
+    reply = await sendInitLint(engine, text, densityGuard);
+  }
+
+  if (reply.code === "NEEDS_INIT") {
+    offscreenWarm = false;
+    warmEngine = null;
+    reply = await sendInitLint(engine, text, densityGuard);
+  }
+
+  if (reply.success !== true || !Array.isArray(reply.issues)) {
+    throw new Error(reply.error || "Offscreen proofreading failed.");
+  }
+  offscreenWarm = true;
+  warmEngine = engine;
+  return reply.issues;
+}
+
 export async function warmupLinter(): Promise<void> {
   return enqueue(async () => {
     activeWork++;
     lastActivityAt = Date.now();
     try {
       const engine = await resolveActiveEngine();
-      await loadProofreadState();
-      await ensureOffscreenDocument();
-      const reply = await sendToOffscreen({
-        type: "OFFSCREEN_WARMUP",
-        engine,
-        words: getDictionaryWords(),
-        ignoredHashes: getIgnoredLintHashes(),
-      });
-      if (reply.success !== true) {
-        throw new Error(reply.error || "Offscreen linter warmup failed.");
+      try {
+        await runEngineWarmup(engine);
+      } catch (err) {
+        if (engine !== "electra") throw err;
+        offscreenWarm = false;
+        warmEngine = null;
+        console.warn("Neural warmup failed; falling back to Harper:", err);
+        await runEngineWarmup("harper");
       }
-      offscreenWarm = true;
-      warmEngine = engine;
     } finally {
       lastActivityAt = Date.now();
       activeWork--;
@@ -237,34 +284,15 @@ export async function lintForIssues(text: string): Promise<ProofreadIssue[]> {
     try {
       const engine = await resolveActiveEngine();
       const densityGuard = verdict === "unknown";
-      await ensureOffscreenDocument();
-
-      const needInit = !offscreenWarm || warmEngine !== engine;
-      let reply: OffscreenReply;
       try {
-        reply = needInit
-          ? await sendInitLint(engine, text, densityGuard)
-          : await sendToOffscreen({ type: "OFFSCREEN_LINT", engine, text, densityGuard });
+        return await runEngineLint(engine, text, densityGuard);
       } catch (err) {
-        if (!isMissingReceiverError(err)) throw err;
+        if (engine !== "electra") throw err;
         offscreenWarm = false;
         warmEngine = null;
-        await ensureOffscreenDocument();
-        reply = await sendInitLint(engine, text, densityGuard);
+        console.warn("Neural proofreading failed; falling back to Harper:", err);
+        return await runEngineLint("harper", text, densityGuard);
       }
-
-      if (reply.code === "NEEDS_INIT") {
-        offscreenWarm = false;
-        warmEngine = null;
-        reply = await sendInitLint(engine, text, densityGuard);
-      }
-
-      if (reply.success !== true || !Array.isArray(reply.issues)) {
-        throw new Error(reply.error || "Offscreen proofreading failed.");
-      }
-      offscreenWarm = true;
-      warmEngine = engine;
-      return reply.issues;
     } finally {
       lastActivityAt = Date.now();
       activeWork--;

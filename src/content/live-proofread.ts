@@ -96,6 +96,7 @@ export class LiveProofreader {
   private isComposing = false;
   private scheduler: ProofreadScheduler | null = null;
   private observer: MutationObserver | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private running = false;
   private savedSpellcheck: string | null = null;
   private nativeSpellcheckDisabled = false;
@@ -155,14 +156,16 @@ export class LiveProofreader {
       this.publish(issues);
     });
 
-    // Record baseline text without sending a lint IPC on focus; Harper loads
-    // only after the user actually edits the field.
+    // Restore cached underlines for unchanged text without sending a cold lint
+    // IPC on focus; uncached text still waits until the user actually edits.
     const initialText = this.safeGetText() ?? "";
     this.checkedText = initialText;
     this.lastSeenText = initialText;
+    this.scheduler.hydrateFromCache(initialText);
 
     if (!this.isNative) {
       this.observer = new MutationObserver(() => {
+        this.invalidateIssueRects();
         if (!this.running || this.isComposing || !this.hasUserEdited || this.mutationTimer) {
           return;
         }
@@ -176,6 +179,13 @@ export class LiveProofreader {
         }, MUTATION_DEBOUNCE_MS);
       });
       this.observer.observe(this.element, { childList: true, characterData: true, subtree: true });
+    }
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.invalidateIssueRects();
+      });
+      this.resizeObserver.observe(this.element);
     }
 
     this.element.addEventListener("beforeinput", this.handleBeforeInput, true);
@@ -199,6 +209,8 @@ export class LiveProofreader {
     this.scheduler = null;
     this.observer?.disconnect();
     this.observer = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.clearTimers();
     this.detachGlobalCardListeners();
     this.element.removeEventListener("beforeinput", this.handleBeforeInput, true);
@@ -604,21 +616,27 @@ export class LiveProofreader {
     if (!this.issueRectsValid) {
       try {
         const groups = getSpansClientRects(this.adapter, this.paintedIssues);
-        if (!this.isNative && (
-          this.element.scrollHeight > this.element.clientHeight ||
-          this.element.scrollWidth > this.element.clientWidth
-        )) {
-          const clip = this.element.getBoundingClientRect();
-          this.issueRects = groups.map((rects) =>
-            rects.flatMap((rect) => {
-              const left = Math.max(rect.left, clip.left);
-              const right = Math.min(rect.right, clip.right);
-              const top = Math.max(rect.top, clip.top);
-              const bottom = Math.min(rect.bottom, clip.bottom);
-              if (right <= left || bottom <= top) return [];
-              return [new DOMRect(left, top, right - left, bottom - top)];
-            }),
-          );
+        if (!this.isNative) {
+          const cs = getComputedStyle(this.element);
+          const isClippingOverflow = (val: string) =>
+            val === "hidden" || val === "clip" || val === "scroll" || val === "auto";
+          const clipX = isClippingOverflow(cs.overflowX) && this.element.scrollWidth > this.element.clientWidth;
+          const clipY = isClippingOverflow(cs.overflowY) && this.element.scrollHeight > this.element.clientHeight;
+          if (clipX || clipY) {
+            const clip = this.element.getBoundingClientRect();
+            this.issueRects = groups.map((rects) =>
+              rects.flatMap((rect) => {
+                const left = clipX ? Math.max(rect.left, clip.left) : rect.left;
+                const right = clipX ? Math.min(rect.right, clip.right) : rect.right;
+                const top = clipY ? Math.max(rect.top, clip.top) : rect.top;
+                const bottom = clipY ? Math.min(rect.bottom, clip.bottom) : rect.bottom;
+                if (right <= left || bottom <= top) return [];
+                return [new DOMRect(left, top, right - left, bottom - top)];
+              }),
+            );
+          } else {
+            this.issueRects = groups;
+          }
         } else {
           this.issueRects = groups;
         }

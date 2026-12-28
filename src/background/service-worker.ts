@@ -11,6 +11,7 @@ import {
 
 import { addHistoryEntry, saveActionConfig } from '../content/storage';
 import type { CustomAction } from '../content/storage';
+import { getAnthropicMaxTokens } from './provider-limits';
 
 interface HistoryItem {
   id: string;
@@ -209,7 +210,7 @@ async function runProviderModel(
         if (baseURL === 'https://api.anthropic.com') baseURL = 'https://api.anthropic.com/v1';
         const body: Record<string, unknown> = {
           model: modelId,
-          max_tokens: 4096,
+          max_tokens: getAnthropicMaxTokens(modelId),
           messages: [{ role: 'user', content: prompt }],
           temperature: 0.7,
         };
