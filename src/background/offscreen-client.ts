@@ -20,6 +20,7 @@ export type ProofreadEngineId = "harper" | "electra";
 const OFFSCREEN_URL = "offscreen.html";
 const OFFSCREEN_IDLE_GUARD_MS = 40_000;
 const ENGINE_STORAGE_KEY = "proofreadEngine";
+const PACK_REVISION_STORAGE_KEY = "neuralPackRevision";
 const NEURAL_CACHE_NAME = "hone-neural-v1";
 const NEURAL_MANIFEST_URL = "https://hone-neural.local/__hone_neural__/manifest.json";
 
@@ -46,20 +47,24 @@ function ensureStorageListener(): void {
   if (storageListenerAttached || typeof chrome === "undefined" || !chrome.storage?.onChanged) return;
   storageListenerAttached = true;
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "local" && ENGINE_STORAGE_KEY in changes) {
+    if (areaName !== "local") return;
+    const engineChanged = ENGINE_STORAGE_KEY in changes;
+    const packChanged = PACK_REVISION_STORAGE_KEY in changes;
+    if (!engineChanged && !packChanged) return;
+
+    if (engineChanged) {
       const next = changes[ENGINE_STORAGE_KEY]?.newValue;
       cachedEnginePref = next === "electra" ? "electra" : "harper";
+    }
+    // Serialize reset behind active queue work so an in-flight lint check finishes cleanly
+    // rather than having its worker terminated mid-request.
+    void enqueue(async () => {
       offscreenWarm = false;
       warmEngine = null;
-      // Best-effort reset so switching engines immediately frees the old worker.
-      hasOffscreenDocument()
-        .then((alive) => {
-          if (alive) {
-            void sendToOffscreen({ type: "OFFSCREEN_RESET_ENGINE" }).catch(() => {});
-          }
-        })
-        .catch(() => {});
-    }
+      if (await hasOffscreenDocument()) {
+        await sendToOffscreen({ type: "OFFSCREEN_RESET_ENGINE" }).catch(() => {});
+      }
+    });
   });
 }
 

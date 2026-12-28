@@ -21,8 +21,12 @@ const MODEL_SHA256 = "b5a8994c2ee9db12be7756e9ff343ce7d59a74802b8e2f8c62e4fce11a
 const VOCAB_URL = "https://huggingface.co/manasrpandya/gec-detector-onnx/resolve/main/vocab.txt";
 const VOCAB_SHA256 = "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3";
 
-const FREQ_URL = "https://raw.githubusercontent.com/wolfgarbe/SymSpell/master/SymSpell/frequency_dictionary_en_82_765.txt";
-const BIGRAM_URL = "https://raw.githubusercontent.com/wolfgarbe/SymSpell/master/SymSpell/frequency_bigramdictionary_en_243_342.txt";
+const SYMSPELL_COMMIT = "91fe939e9c1259813ee817e95239629c5badf8ec";
+const FREQ_URL = `https://raw.githubusercontent.com/wolfgarbe/SymSpell/${SYMSPELL_COMMIT}/SymSpell/frequency_dictionary_en_82_765.txt`;
+const FREQ_SHA256 = "c604e1121e398ae7c7fbf777f11e0a0f2fa66eda932cb9fba1321466cf3acd7b";
+
+const BIGRAM_URL = `https://raw.githubusercontent.com/wolfgarbe/SymSpell/${SYMSPELL_COMMIT}/SymSpell/frequency_bigramdictionary_en_243_342.txt`;
+const BIGRAM_SHA256 = "fd892a160184101dd7ae807ac5a302d01fcea1c47304181a8ed7ed9c94545bcd";
 
 export interface NeuralPackStatus {
   ready: boolean;
@@ -127,12 +131,19 @@ export async function downloadNeuralPack(
     throw new Error("Vocabulary checksum verification failed.");
   }
 
-  // 3. Download public SymSpell English word & bigram lists (~6.2 MiB text)
+  // 3. Download pinned SymSpell English word & bigram lists (~6.2 MiB text) + verify SHA-256
   onProgress?.({ stage: "dictionary", percent: 65 });
   const [freqBuf, bigramBuf] = await Promise.all([
     fetchWithProgress(FREQ_URL),
     fetchWithProgress(BIGRAM_URL),
   ]);
+  const [freqHash, bigramHash] = await Promise.all([
+    sha256Hex(freqBuf),
+    sha256Hex(bigramBuf),
+  ]);
+  if (freqHash !== FREQ_SHA256 || bigramHash !== BIGRAM_SHA256) {
+    throw new Error("Dictionary checksum verification failed.");
+  }
 
   // 4. Compile into a single compact binary TypedArray pack (`symspell-en.bin`)
   onProgress?.({ stage: "compiling", percent: 82 });
@@ -152,7 +163,7 @@ export async function downloadNeuralPack(
   await cache.put(
     cacheUrl(KEY_MANIFEST),
     new Response(
-      JSON.stringify({ version: 1, totalBytes, installedAt, modelHash, vocabHash }),
+      JSON.stringify({ version: 1, totalBytes, installedAt, modelHash, vocabHash, freqHash, bigramHash }),
       { headers: { "content-type": "application/json" } },
     ),
   );

@@ -166,9 +166,18 @@ export class LiveProofreader {
     if (!this.isNative) {
       this.observer = new MutationObserver(() => {
         this.invalidateIssueRects();
-        if (!this.running || this.isComposing || !this.hasUserEdited || this.mutationTimer) {
+        if (!this.running || this.isComposing) return;
+        if (!this.hasUserEdited) {
+          if (this.paintedIssues.length > 0) {
+            const current = this.safeGetText();
+            if (current !== null && current !== this.lastSeenText) {
+              this.closeHoverCard();
+              this.scheduler?.hydrateFromCache(current);
+            }
+          }
           return;
         }
+        if (this.mutationTimer) return;
         this.mutationTimer = window.setTimeout(() => {
           this.mutationTimer = 0;
           if (!this.running || this.isComposing || !this.hasUserEdited) return;

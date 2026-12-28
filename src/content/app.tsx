@@ -141,6 +141,7 @@ export default function App({
   const cardApplyTargetRef = useRef<CardApplyTarget | null>(null);
   const lastAcceptedFieldTextRef = useRef<string | null>(null);
   const blurTimeoutRef = useRef(0);
+  const pendingDispatchSeqRef = useRef(0);
   const heldResponseRef = useRef<{
     response: {
       success: boolean;
@@ -164,6 +165,7 @@ export default function App({
   const [pendingActionOverride, setPendingActionOverride] = useState<{ actionId: string; override?: InferredSelection } | null>(null);
 
   const clearCardState = useCallback(() => {
+    pendingDispatchSeqRef.current += 1;
     setCardResultText("");
     setCardDiff(null);
     setCardActionId(null);
@@ -591,16 +593,20 @@ export default function App({
       action: string,
       overrideInference?: InferredSelection,
       extraParams?: Record<string, string>,
-      fallbackCtx?: ActiveContext | null,
+      pinnedTarget?: {
+        adapter: EditableAdapter;
+        span: InferredSelection;
+        fieldSnapshot: string;
+      } | null,
     ) => {
-      const ctx = activeContextRef.current ?? fallbackCtx ?? null;
-      const adapter = ctx?.adapter;
+      const ctx = activeContextRef.current;
+      const adapter = pinnedTarget?.adapter ?? ctx?.adapter;
       if (!adapter || !adapter.getElement().isConnected) {
         showToast("No editable text found", "error");
         return;
       }
 
-      const span = resolveReplacementSpan(adapter, overrideInference);
+      const span = pinnedTarget?.span ?? resolveReplacementSpan(adapter, overrideInference);
 
       if (!span.text.trim()) {
         showToast(
@@ -623,7 +629,7 @@ export default function App({
 
       if (!shouldPreviewInCard) {
         setIsMenuOpen(false);
-        const fieldSnapshot = adapter.getText();
+        const fieldSnapshot = pinnedTarget?.fieldSnapshot ?? adapter.getText();
         setProcessingSpan({ start: span.start, end: span.end });
         setIsAiProcessing(true);
         processingAdapterRef.current = adapter;
@@ -667,7 +673,7 @@ export default function App({
         cardOverrideInferenceRef.current = overrideInference;
         cardApplyTargetRef.current = {
           ...span,
-          fieldSnapshot: adapter.getText(),
+          fieldSnapshot: pinnedTarget?.fieldSnapshot ?? adapter.getText(),
         };
 
         setCardResultText("");
@@ -719,17 +725,30 @@ export default function App({
         return;
       }
 
+      const dispatchSeq = ++pendingDispatchSeqRef.current;
       const initiatingCtx = activeContextRef.current;
-      const initiatingEl = initiatingCtx?.adapter?.getElement() ?? null;
+      const initiatingAdapter = initiatingCtx?.adapter ?? null;
+      const initiatingEl = initiatingAdapter?.getElement() ?? null;
+      if (!initiatingAdapter || !initiatingEl) {
+        showToast("No editable text found", "error");
+        return;
+      }
+      const pinnedTarget = {
+        adapter: initiatingAdapter,
+        span: resolveReplacementSpan(initiatingAdapter, overrideInference),
+        fieldSnapshot: initiatingAdapter.getText(),
+      };
+
       if (!actionsLoadedRef.current) {
         await ensureActionsLoaded();
       }
 
-      const currentCtx = activeContextRef.current;
-      const revalidatedFallback =
-        !currentCtx && initiatingCtx?.adapter && initiatingEl?.isConnected
-          ? initiatingCtx
-          : null;
+      // Cancel if Escape dismissed the assistant or focus moved to a different field.
+      if (dispatchSeq !== pendingDispatchSeqRef.current) return;
+      const currentEl = activeContextRef.current?.adapter?.getElement() ?? null;
+      if (!initiatingEl.isConnected || currentEl !== initiatingEl) {
+        return;
+      }
 
       if (isAiProcessingRef.current || loadingActionIdRef.current) {
         const handler = registryRef.current?.get(action);
@@ -743,9 +762,9 @@ export default function App({
         setRevealMenuOverride(false);
         return;
       }
-      executeAIAction(action, overrideInference, extraParams, revalidatedFallback);
+      executeAIAction(action, overrideInference, extraParams, pinnedTarget);
     },
-    [ensureActionsLoaded, executeAIAction, setPendingActionOverride],
+    [ensureActionsLoaded, executeAIAction, setPendingActionOverride, showToast],
   );
 
   const confirmAbortAndRun = useCallback(() => {
@@ -808,7 +827,7 @@ export default function App({
 
       // If an immediate action was requested and we have an adapter, execute it
       if (immediateAction && ctx.adapter) {
-        triggerAIAction(immediateAction);
+        void triggerAIAction(immediateAction);
       }
     },
     [ensureActionsLoaded, showToast, triggerAIAction, applyContext],
@@ -854,6 +873,7 @@ export default function App({
         ) {
           e.preventDefault();
           if (isMenuOpen) {
+            pendingDispatchSeqRef.current += 1;
             setIsMenuOpen(false);
           } else {
             openAssistant();
@@ -865,6 +885,7 @@ export default function App({
       // 3. Escape key handler when menu is open
       if (e.key === "Escape" && isMenuOpen) {
         e.preventDefault();
+        pendingDispatchSeqRef.current += 1;
         if (pendingActionOverride) {
           setPendingActionOverride(null);
         } else if (actionConfirm) {

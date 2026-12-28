@@ -133,15 +133,31 @@ export class ProofreadScheduler {
     }, delay);
   }
 
-  /** Restore any cached paragraph issues for unchanged text without scheduling a lint IPC. */
+  /** Restore any cached paragraph issues (and rebase uncached spans) without scheduling a lint IPC. */
   hydrateFromCache(text: string): void {
     if (this.stopped) return;
     this.cancelPending();
+    const carried = this.text ? rebaseIssues(this.publishedIssues, this.text, text) : [];
     this.text = text;
-    this.paragraphs = proofreadParagraphs(text).map((paragraph) => ({
-      ...paragraph,
-      issues: cache.get(paragraph.lintText),
-    }));
+    this.paragraphs = proofreadParagraphs(text).map((paragraph) => {
+      const cached = cache.get(paragraph.lintText);
+      const lintEnd = paragraph.start + paragraph.lintText.length;
+      const rebased =
+        !cached && carried.length > 0
+          ? carried
+              .filter((issue) => issue.start >= paragraph.start && issue.end <= lintEnd)
+              .map((issue) => ({
+                ...issue,
+                start: issue.start - paragraph.start,
+                end: issue.end - paragraph.start,
+              }))
+          : [];
+      return {
+        ...paragraph,
+        issues: cached,
+        carried: rebased.length > 0 ? rebased : undefined,
+      };
+    });
     this.emit();
   }
 

@@ -365,25 +365,27 @@ export class ElectraEngine {
     // Pre-split on sentence/paragraph breaks around ~1,500 chars so chunks stay well below 512 tokens.
     let chunkStart = 0;
     let lastBoundary = -1;
+    let lastWhitespace = -1;
     for (let i = 0; i < text.length; i++) {
       const ch = text[i];
+      if (/\s/.test(ch)) {
+        lastWhitespace = i;
+      }
       if (ch === "\n" || ((ch === "." || ch === "!" || ch === "?") && (i + 1 >= text.length || /\s/.test(text[i + 1])))) {
         lastBoundary = i + 1;
       }
       if (i - chunkStart >= 1500) {
-        let split = lastBoundary > chunkStart ? lastBoundary : -1;
-        if (split < 0) {
-          for (let j = i; j > chunkStart; j--) {
-            if (/\s/.test(text[j])) {
-              split = j + 1;
-              break;
-            }
-          }
-        }
+        const split =
+          lastBoundary > chunkStart
+            ? lastBoundary
+            : lastWhitespace > chunkStart
+              ? lastWhitespace + 1
+              : -1;
         if (split > chunkStart) {
           pushRange(chunkStart, split);
           chunkStart = split;
           lastBoundary = -1;
+          lastWhitespace = -1;
         }
       }
     }

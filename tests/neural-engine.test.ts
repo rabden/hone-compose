@@ -252,6 +252,12 @@ test("ElectraEngine separates ignore hashes, honors punctuation boundaries, excl
   assert.ok(tailIssue, "Expected error past token 510 to be scored and mapped");
   assert.equal(tailIssue.start, prefix.length);
   assert.equal(tailIssue.end, prefix.length + 4);
+
+  // 5. Long unbroken token runs in linear time (no O(n^2) backward scans)
+  const t0 = performance.now();
+  await engine.check("q".repeat(8000));
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 250, `Expected linear-time chunking on 8000-char token, took ${elapsedMs}ms`);
 });
 
 test("getAnthropicMaxTokens preserves model-specific output ceilings", () => {

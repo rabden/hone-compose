@@ -403,15 +403,23 @@ export default function Options() {
     };
   }, []);
 
+  const engineSelectSeqRef = useRef(0);
+
   // Keep profile-wide engine preference & cached pack status synced across Options pages
   useEffect(() => {
     const onStorageChange = (
       changes: Record<string, chrome.storage.StorageChange>,
       areaName: string,
     ) => {
-      if (areaName !== "local" || !("proofreadEngine" in changes)) return;
-      const next = changes.proofreadEngine?.newValue;
-      setProofreadEngine(next === "electra" ? "electra" : "harper");
+      if (areaName !== "local") return;
+      const engineChanged = "proofreadEngine" in changes;
+      const packChanged = "neuralPackRevision" in changes;
+      if (!engineChanged && !packChanged) return;
+      if (engineChanged) {
+        engineSelectSeqRef.current += 1;
+        const next = changes.proofreadEngine?.newValue;
+        setProofreadEngine(next === "electra" ? "electra" : "harper");
+      }
       void getNeuralPackStatus().then(setPackStatus);
     };
     chrome.storage.onChanged.addListener(onStorageChange);
@@ -420,28 +428,35 @@ export default function Options() {
 
   const handleSelectProofreadEngine = useCallback(
     async (next: "harper" | "electra") => {
+      const seq = ++engineSelectSeqRef.current;
       if (next === "electra") {
-        const currentPack = packStatus.ready ? packStatus : await getNeuralPackStatus();
+        const currentPack = await getNeuralPackStatus();
+        if (seq !== engineSelectSeqRef.current) return;
+        setPackStatus(currentPack);
         if (!currentPack.ready) {
-          setPackStatus(currentPack);
           setPackError("Download the neural pack below to enable ELECTRA-Small.");
           return;
         }
       }
       setPackError(null);
       try {
+        if (seq !== engineSelectSeqRef.current) return;
         await chrome.storage.local.set({ proofreadEngine: next });
+        if (seq !== engineSelectSeqRef.current) return;
         setProofreadEngine(next);
       } catch (err) {
-        setPackError(err instanceof Error ? err.message : String(err));
+        if (seq === engineSelectSeqRef.current) {
+          setPackError(err instanceof Error ? err.message : String(err));
+        }
       }
     },
-    [packStatus],
+    [],
   );
 
   const handleDownloadNeuralPack = useCallback(async () => {
     if (downloadingRef.current || removingRef.current) return;
     downloadingRef.current = true;
+    engineSelectSeqRef.current += 1;
     setPackError(null);
     setDownloadProgress({ stage: "model", percent: 1 });
     try {
@@ -449,7 +464,10 @@ export default function Options() {
       setPackStatus(next);
       setDownloadProgress(null);
       try {
-        await chrome.storage.local.set({ proofreadEngine: "electra" });
+        await chrome.storage.local.set({
+          proofreadEngine: "electra",
+          neuralPackRevision: next.installedAt ?? Date.now(),
+        });
         setProofreadEngine("electra");
       } catch (persistErr) {
         setPackError(
@@ -469,23 +487,22 @@ export default function Options() {
   const handleDeleteNeuralPack = useCallback(async () => {
     if (downloadingRef.current || removingRef.current) return;
     removingRef.current = true;
+    engineSelectSeqRef.current += 1;
     setIsRemovingPack(true);
     setPackError(null);
     try {
+      // Switch engine preference and bump pack revision first so active checks
+      // stop using ELECTRA before deleting the cached files.
+      await chrome.storage.local.set({
+        proofreadEngine: "harper",
+        neuralPackRevision: Date.now(),
+      });
+      setProofreadEngine("harper");
       await deleteNeuralPack();
       setPackStatus({ ready: false, totalBytes: 0 });
-      try {
-        await chrome.storage.local.set({ proofreadEngine: "harper" });
-        setProofreadEngine("harper");
-      } catch (persistErr) {
-        setPackError(
-          persistErr instanceof Error
-            ? `Pack removed, but failed to save Harper preference: ${persistErr.message}`
-            : "Pack removed, but failed to save Harper preference.",
-        );
-      }
     } catch (err) {
       setPackError(err instanceof Error ? err.message : String(err));
+      void getNeuralPackStatus().then(setPackStatus);
     } finally {
       removingRef.current = false;
       setIsRemovingPack(false);
@@ -510,7 +527,10 @@ export default function Options() {
     chrome.runtime.onMessage.addListener(handler);
 
     const onVisible = () => {
-      if (document.visibilityState === "visible") refreshHistory();
+      if (document.visibilityState === "visible") {
+        refreshHistory();
+        void getNeuralPackStatus().then(setPackStatus);
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
 
