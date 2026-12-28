@@ -15,6 +15,11 @@ const VOID_NON_TEXT_TAGS = new Set([
   "OBJECT", "SELECT", "SVG", "TEXTAREA", "VIDEO",
 ]);
 
+/** Realm-safe: nodes inside iframes are not `instanceof` the top window's Element. */
+function isElement(node: Node): node is Element {
+  return node.nodeType === 1;
+}
+
 export function getPlainTextMap(root: HTMLElement) {
   const chunks: string[] = [];
   const runs: TextRun[] = [];
@@ -31,7 +36,7 @@ export function getPlainTextMap(root: HTMLElement) {
   }
 
   function ignored(node: Node): boolean {
-    return node instanceof Element && (
+    return isElement(node) && (
       ["SCRIPT", "STYLE", "TEMPLATE"].includes(node.tagName) ||
       node.hasAttribute("hidden") ||
       node.hasAttribute("data-slate-zero-width") ||
@@ -42,11 +47,21 @@ export function getPlainTextMap(root: HTMLElement) {
   function isIgnorableTrailing(node: Node): boolean {
     if (node.nodeType === Node.COMMENT_NODE || ignored(node)) return true;
     if (node.nodeType === Node.TEXT_NODE) return !node.textContent;
-    if (!(node instanceof Element)) return false;
+    if (!isElement(node)) return false;
     if (BLOCK_TAGS.has(node.tagName) || node.tagName === "BR" || VOID_NON_TEXT_TAGS.has(node.tagName)) {
       return false;
     }
     return Array.from(node.childNodes).every(isIgnorableTrailing);
+  }
+
+  function nextIsBlock(siblings: Node[], index: number): boolean {
+    for (let j = index + 1; j < siblings.length; j++) {
+      const next = siblings[j];
+      if (next.nodeType === Node.COMMENT_NODE || ignored(next)) continue;
+      if (next.nodeType === Node.TEXT_NODE && !next.textContent) continue;
+      return isElement(next) && BLOCK_TAGS.has(next.tagName);
+    }
+    return false;
   }
 
   function pinOffsets(node: Node, pos: number): void {
@@ -85,7 +100,7 @@ export function getPlainTextMap(root: HTMLElement) {
         pinOffsets(child, length);
         continue;
       }
-      const block = child instanceof Element && BLOCK_TAGS.has(child.tagName);
+      const block = isElement(child) && BLOCK_TAGS.has(child.tagName);
       if (previous && (block || previousBlock) && (lastChar !== "\n" || previousEmptyNode !== null)) {
         const from = previousEmptyNode
           ? { node: previousEmptyNode, offset: 0 }
@@ -95,9 +110,14 @@ export function getPlainTextMap(root: HTMLElement) {
       boundaries[i] = length;
       const before = length;
       let childEmptyNode: Node | null = null;
-      if (child instanceof Element && child.tagName === "BR") {
+      if (isElement(child) && child.tagName === "BR") {
         // Editors keep a final BR inside a block (even wrapped in inline spans) as a caret placeholder.
-        const placeholder = trailingInBlock && i === lastMeaningful;
+        // A BR directly followed by a block ends a line that the block would end anyway: it
+        // renders no extra line (Chrome leaves exactly this behind in Gmail-style markup).
+        // On an otherwise empty line the BR is what makes that blank line visible, so it counts.
+        const lineHasContent = length > 0 && lastChar !== "\n";
+        const placeholder = (trailingInBlock && i === lastMeaningful) ||
+          (lineHasContent && nextIsBlock(children, i));
         offsets.set(child, [length]);
         if (!placeholder) append("\n", { node, offset: i }, { node, offset: i + 1 });
       } else {
@@ -202,17 +222,53 @@ export function setDomSelectionByOffsets(
   const { from, to } = map.rangePoints(start, end);
   try {
     if (options?.focus !== false) root.focus({ preventScroll: true });
-    const range = document.createRange();
-    range.setStart(from.node, from.offset);
-    range.setEnd(to.node, to.offset);
-    const selection = window.getSelection();
+    const selection = getEditorSelection(root);
     if (!selection) return false;
-    selection.removeAllRanges();
-    selection.addRange(range);
+    // setBaseAndExtent is the one call that reliably lands inside shadow trees.
+    selection.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
     return true;
   } catch {
     return false;
   }
+}
+
+/** The Selection object that governs `root` (its own iframe document, not the top one). */
+export function getEditorSelection(root: Node): Selection | null {
+  const doc = root.ownerDocument ?? (root as Document);
+  return doc.defaultView?.getSelection() ?? doc.getSelection?.() ?? null;
+}
+
+type ComposedSelection = Selection & {
+  getComposedRanges?: (options?: { shadowRoots: ShadowRoot[] } | ShadowRoot) => StaticRange[];
+};
+
+/**
+ * The live selection range as seen from inside `root`. A plain getRangeAt() is
+ * retargeted to the shadow host when the editor lives in a shadow tree, so shadow
+ * editors go through getComposedRanges (or Chrome's ShadowRoot.getSelection).
+ */
+export function readEditorRange(root: Node): { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number } | null {
+  const rootNode = root.getRootNode();
+  const selection = getEditorSelection(root) as ComposedSelection | null;
+  if (!selection || selection.rangeCount === 0) return null;
+  if (rootNode.nodeType === 11 && "host" in rootNode) {
+    try {
+      if (typeof selection.getComposedRanges === "function") {
+        let ranges: StaticRange[];
+        try {
+          ranges = selection.getComposedRanges({ shadowRoots: [rootNode as ShadowRoot] });
+        } catch {
+          ranges = selection.getComposedRanges(rootNode as ShadowRoot);
+        }
+        if (ranges[0]) return ranges[0];
+      }
+      const legacy = (rootNode as ShadowRoot & { getSelection?: () => Selection | null }).getSelection?.();
+      if (legacy && legacy.rangeCount > 0) return legacy.getRangeAt(0);
+    } catch {
+      // fall through to the document selection
+    }
+  }
+  return selection.getRangeAt(0);
 }
 
 export function selectPlainTextRange(
@@ -222,7 +278,8 @@ export function selectPlainTextRange(
   expectedSlice: string,
   options?: { focus?: boolean },
 ): boolean {
-  if (extractPlainText(root).slice(start, end) !== expectedSlice) return false;
+  const slice = extractPlainText(root).slice(start, end);
+  if (slice !== expectedSlice && slice.replace(/\u00a0/g, " ") !== expectedSlice.replace(/\u00a0/g, " ")) return false;
   return setDomSelectionByOffsets(root, start, end, options);
 }
 

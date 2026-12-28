@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+  body { font-family: sans-serif; margin: 0; }
+  dialog { width: 560px; padding: 0; border: 1px solid #ccc; border-radius: 8px; overflow: auto; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+  .ql-editor { min-height: 160px; padding: 12px; outline: none; font-size: 16px; }
+  textarea { width: 400px; height: 44px; font: 16px sans-serif; }
+</style></head><body>
+<div id="host"></div>
+<script>
+  const sr = document.getElementById("host").attachShadow({ mode: "open" });
+  sr.innerHTML = '<style>textarea{width:400px;height:44px;font:16px sans-serif}</style>' +
+    '<div data-testid="dm-container"><div data-testid="dm-conversation-panel"><form data-testid="dm-composer-form">' +
+    '<div data-testid="dm-composer-input-container"><textarea data-testid="dm-composer-textarea" placeholder="Message" id="ed"></textarea></div>' +
+    '</form></div></div>';
+  window.__sr = sr;
+</script></body></html>

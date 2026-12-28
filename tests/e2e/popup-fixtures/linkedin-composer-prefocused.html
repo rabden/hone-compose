@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+  body { font-family: sans-serif; margin: 0; }
+  dialog { width: 560px; padding: 0; border: 1px solid #ccc; border-radius: 8px; overflow: auto; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+  .ql-editor { min-height: 160px; padding: 12px; outline: none; font-size: 16px; }
+  textarea { width: 400px; height: 44px; font: 16px sans-serif; }
+</style></head><body>
+<dialog id="d" class="artdeco-modal"><div class="ql-container"><div class="ql-editor" contenteditable="true" role="textbox" id="ed"><p><br></p></div></div></dialog>
+<script>document.getElementById("d").showModal();</script>
+</body></html>

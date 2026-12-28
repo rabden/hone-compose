@@ -34,6 +34,8 @@ export interface HoverCardState {
 export interface ApplyFixResult {
   committed: boolean;
   suggestClipboardPaste: boolean;
+  /** The editor changed but not into the fix; never paste on top of it. */
+  diverged?: boolean;
 }
 
 /** Session-scoped ignores (per tab), shared across fields. */
@@ -616,6 +618,7 @@ export class LiveProofreader {
 
     let committed: boolean;
     let suggestClipboardPaste = false;
+    let diverged = false;
     try {
       const tx = await this.adapter.replaceRange(
         issue.start,
@@ -629,6 +632,7 @@ export class LiveProofreader {
       committed = typeof tx === "boolean" ? tx : tx.committed;
       suggestClipboardPaste =
         typeof tx === "object" && tx.suggestClipboardPaste;
+      diverged = typeof tx === "object" && tx.diverged === true;
     } catch {
       committed = false;
     }
@@ -644,7 +648,7 @@ export class LiveProofreader {
         }
       }, 350);
     }
-    return { committed, suggestClipboardPaste };
+    return { committed, suggestClipboardPaste, diverged };
   }
 }
 

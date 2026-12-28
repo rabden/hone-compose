@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './app';
 import cssText from './content.css?inline';
 import { getLinter } from './grammar-worker';
+import { keepInTopLayer } from './top-layer';
 
 function mount() {
   const EXISTING_ID = 'ai-assistant-root-container';
@@ -62,6 +63,9 @@ function mount() {
 
   const root = createRoot(reactTarget);
   root.render(<App portalContainer={portalContainer} />);
+
+  // Modal <dialog>s and popovers live in the top layer, above any z-index.
+  keepInTopLayer(container);
 }
 
 // Mount immediately or wait for body if document is still loading

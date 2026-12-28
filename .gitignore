@@ -35,3 +35,6 @@ dist-ssr
 
 # Release archives
 *.zip
+
+# e2e harness output
+tests/e2e/.out

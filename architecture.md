@@ -43,6 +43,10 @@ Injected into every webpage. It handles UI rendering, user interaction, and edit
 - **Shadow DOM Isolation**: The UI is encapsulated in a Shadow Root to prevent style leaks. Entry: [index.tsx](file:///disk2/desktop/extensions-A/src/content/index.tsx), UI: [app.tsx](file:///disk2/desktop/extensions-A/src/content/app.tsx).
 - **Adapter Pattern**: Abstracted interface for different editor types. See [adapters.ts](file:///disk2/desktop/extensions-A/src/content/adapters.ts).
 - **Transaction Engine**: Sophisticated logic to inject text into rich-text editors (Slate, Lexical, etc.) without breaking their internal state — insertions and deletions. See [transaction-engine.ts](file:///disk2/desktop/extensions-A/src/content/transaction-engine.ts).
+  - **Pipeline**: capture (adapter + span + field snapshot) → relocate the span in live text (NBSP-tolerant, context-anchored) → keep edge whitespace the AI dropped (triple-click line breaks) → pick an editor-specific strategy list → select the span → commit → **settle** (poll per frame until the text has landed and stayed quiet, so async/two-phase renderers are judged on their final state) → classify with `assessReplacement`: `exact` / `equivalent` (NBSP, zero-width, line-end spaces) / `reflowed` (same prose, editor re-shaped breaks) / `unchanged` / `diverged`.
+  - **Strategy routing**: Slate, Lexical, Draft/X use the main-world bridge first; Quill, Gutenberg and CKEditor 5 use their paste pipeline for multi-paragraph text (one model change, one undo step); everything else tries a synthetic `beforeinput`, then `execCommand` (native undo), then a synthetic paste. TinyMCE gets an undo checkpoint around the edit. Events go to the innermost editing host around the selection.
+  - **Clipboard rule**: the clipboard fallback is offered only when the field is provably untouched. If anything changed but did not match, the engine first tries to revert its own attempt (historyUndo → editor Ctrl+Z → native undo, stopping at the first mechanism that moves the text) and otherwise reports `diverged`, which the UI shows as a toast — never a clipboard paste on top of a partial edit.
+- **Google Docs**: [google-docs.ts](src/content/google-docs.ts) works on the `docs-texteventtarget-iframe`: reads the selection with a synthetic `copy` event, writes with a synthetic `paste`, and confirms through the selection/caret state (the canvas has no readable text DOM). Selection-scoped only.
 - **Live Proofreading**: Debounced Harper.js linting with underlines and hover/click fix cards. See [live-proofread.ts](file:///disk2/desktop/extensions-A/src/content/live-proofread.ts).
 - **Positioning**: Calculates floating UI placement relative to the text caret using Floating UI. See [positioning.ts](file:///disk2/desktop/extensions-A/src/content/positioning.ts).
 - **Word-Level Diff**: LCS-based diffing algorithm for visualizing text changes. See [word-diff.ts](file:///disk2/desktop/extensions-A/src/content/word-diff.ts).
@@ -192,7 +196,8 @@ src/
 │   ├── target-text-highlight.ts # [Logic] Target-span painting: CSS Highlight API + native ::selection styling.
 │   ├── transaction-engine.ts  # [Logic] Low-level framework commits (Main-World Slate/Lexical/Twitter bridges,
 │   │                          #        beforeinput, deleteByCut deletions, execCommand, paste) with verification.
-│   ├── transaction-text.ts    # [Logic] Pure snapshot relocation and exact, newline-sensitive verification.
+│   ├── transaction-text.ts    # [Logic] Pure snapshot relocation and landing classification (exact/equivalent/reflowed/unchanged/diverged).
+│   ├── google-docs.ts         # [Adapter] Google Docs via the texteventtarget iframe (copy to read, paste to write).
 │   └── word-diff.ts           # [Logic] Word-level LCS diff algorithm for visualizing text changes.
 ├── hooks/
 │   └── use-mobile.ts          # [Utility] Responsive breakpoint hooks targeting mobile layouts.
@@ -233,6 +238,16 @@ tests/
 ├── proofread-scheduler.test.ts # Debounce, IME, stale responses, paragraph caching and unfinished tokens.
 ├── plain-text-dom.test.ts     # Canonical newlines and round-trip DOM/UTF-16 offsets.
 ├── transaction-text.test.ts   # Snapshot relocation, no-ops, partial writes and newline-sensitive verification.
+├── transaction-engine-text.test.ts # Landing classification, NBSP-tolerant relocation, edge-whitespace preservation.
+├── e2e/                       # Headless Chrome harness (own package.json; `cd tests/e2e && npm i --legacy-peer-deps`).
+│   ├── run.mjs                # Real engine (isolated world via CDP) × real editor libraries + platform fixtures.
+│   │                          #   `--ref label=<sha>` runs old commits on the same fixtures for regression bisects.
+│   ├── live.mjs               # Same engine on public editor demo pages (Lexical, ProseMirror, Slate, Quill, Draft,
+│   │                          #   CodeMirror, Tiptap, CKEditor 5, Gutenberg, TinyMCE).
+│   ├── ext.mjs                # Loads the built unpacked extension and applies a live-proofread fix end to end.
+│   └── fixtures/              # textarea/input/React, Gmail/Outlook/Medium/Notion/Google Docs mocks, shadow DOM,
+│                              #   iframes, re-rendering and async editors, Lexical, Slate, ProseMirror, Tiptap,
+│                              #   Quill 1/2, Draft.js, CodeMirror 6.
 ├── background-grammar-worker.test.ts # Serialized state/checks, failure propagation and real Harper UTF-16 spans.
 ├── content-grammar-worker.test.ts    # Off-page messaging and storage-change subscription.
 ├── proofread-dictionary.test.ts      # Persistence failure and dictionary/ignore bounds.

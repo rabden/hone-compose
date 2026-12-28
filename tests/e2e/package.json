@@ -1,0 +1,41 @@
+{
+  "name": "hone-e2e-harness",
+  "private": true,
+  "type": "module",
+  "description": "Headless Chrome harness: real editor libraries + platform fixtures driving the real replacement engine.",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/state": "^6.5.0",
+    "@codemirror/view": "^6.36.0",
+    "@lexical/history": "^0.54.0",
+    "@lexical/plain-text": "^0.54.0",
+    "@lexical/rich-text": "^0.54.0",
+    "@lexical/utils": "^0.54.0",
+    "@tiptap/core": "^3.0.0",
+    "@tiptap/starter-kit": "^3.0.0",
+    "draft-js": "^0.11.7",
+    "lexical": "^0.54.0",
+    "playwright": "1.65.2",
+    "prosemirror-commands": "^1.6.0",
+    "prosemirror-history": "^1.4.0",
+    "prosemirror-keymap": "^1.2.0",
+    "prosemirror-model": "^1.24.0",
+    "prosemirror-schema-basic": "^1.2.0",
+    "prosemirror-state": "^1.4.0",
+    "prosemirror-view": "^1.38.0",
+    "quill": "^2.0.3",
+    "quill1": "npm:quill@1.3.7",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-dom18": "npm:react-dom@18.3.1",
+    "react18": "npm:react@18.3.1",
+    "slate": "^0.147.8",
+    "slate-dom": "^0.147.10",
+    "slate-history": "^0.144.0",
+    "slate-react": "^0.147.9",
+    "vite": "^8.0.16"
+  }
+}
