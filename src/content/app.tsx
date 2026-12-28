@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, type MouseEvent as R
 import {
   createAdapter,
   isEditableElement,
+  toTopViewport,
   computeInferenceOptions,
   resolveReplacementSpan,
   resolveActiveContext,
@@ -31,6 +32,62 @@ import {
 import { SuggestionCard } from "./suggestion-card";
 import { getSpansClientRects } from "./span-geometry";
 import { getProviderLabel } from "../providers";
+import { addDeepEventListener, findDeepActiveEditable, observeDeepMutations } from "./frame-events";
+import { isGoogleDocsEventTarget, isGoogleDocsHost } from "./editor-detection";
+
+
+/** Realm-safe native field check (inputs inside iframes are not instanceof ours). */
+function isNativeTextField(el: Element | null | undefined): boolean {
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+}
+
+/**
+ * Focus target as Hone should treat it. Google Docs routes typing through a hidden
+ * iframe; focus landing inside that iframe belongs to the Docs adapter, which is
+ * keyed on the iframe element itself.
+ */
+function editableFocusTarget(target: Element | null): Element | null {
+  if (!target) return null;
+  try {
+    const frame = target.ownerDocument.defaultView?.frameElement ?? null;
+    if (frame && isGoogleDocsEventTarget(frame)) return frame;
+    if (
+      isGoogleDocsHost() &&
+      frame &&
+      (frame as HTMLElement).classList?.contains("docs-texteventtarget-iframe")
+    ) {
+      return frame;
+    }
+  } catch {
+    /* cross-origin frame */
+  }
+  return target;
+}
+
+/**
+ * Verify `node` and every ancestor containing frame remain connected to the
+ * top document (an element inside a removed iframe still reports isConnected).
+ */
+function isConnectedToTopDocument(node: Node | null): boolean {
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 16; depth++) {
+    if (!cur.isConnected) return false;
+    const doc =
+      cur.ownerDocument ??
+      (cur.nodeType === Node.DOCUMENT_NODE ? (cur as Document) : null);
+    if (!doc) return false;
+    if (doc === document) return true;
+    let frame: Element | null;
+    try {
+      frame = doc.defaultView?.frameElement ?? null;
+    } catch {
+      return false;
+    }
+    if (!frame) return false;
+    cur = frame;
+  }
+  return false;
+}
 
 interface Toast {
   message: string;
@@ -48,6 +105,7 @@ interface Shortcut {
 
 type CardApplyTarget = InferredSelection & {
   fieldSnapshot: string;
+  adapter: EditableAdapter;
 };
 
 export default function App({
@@ -535,10 +593,20 @@ export default function App({
     const applyText = cardApplyTextRef.current || cardResultText;
     if (!applyText) return;
     const ctx = activeContextRef.current;
-    const adapter = ctx?.adapter;
-    if (!adapter) return;
-
     const target = cardApplyTargetRef.current;
+    const adapter = target?.adapter ?? ctx?.adapter;
+    if (!adapter) return;
+    if (target?.adapter && ctx?.adapter && target.adapter.getElement() !== ctx.adapter.getElement()) {
+      clearCardState();
+      setIsMenuOpen(false);
+      return;
+    }
+    if (!isConnectedToTopDocument(adapter.getElement())) {
+      clearCardState();
+      setIsMenuOpen(false);
+      return;
+    }
+
     const span = target ?? resolveReplacementSpan(adapter, cardOverrideInferenceRef.current);
     const fieldSnapshot = target?.fieldSnapshot ?? adapter.getText();
 
@@ -553,7 +621,7 @@ export default function App({
       span,
       fieldSnapshot
     );
-  }, [cardResultText, processAIResponse]);
+  }, [cardResultText, processAIResponse, clearCardState]);
 
   const handleCancelCard = useCallback(() => {
     if (loadingActionIdRef.current) {
@@ -645,6 +713,7 @@ export default function App({
         cardApplyTargetRef.current = {
           ...span,
           fieldSnapshot: adapter.getText(),
+          adapter,
         };
 
         setCardResultText("");
@@ -854,8 +923,7 @@ export default function App({
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    return addDeepEventListener("keydown", handleKeyDown as EventListener, true);
   }, [shortcut, dropdownShortcut, isMenuOpen, openAssistant, actionConfirm, isAiProcessing, revealMenuOverride, cancelActionConfirm, handleCancelCard, pendingActionOverride]);
 
   // ── Chrome command shortcuts (manifest commands) ──
@@ -901,8 +969,29 @@ export default function App({
       }
 
       // composedPath()[0] is the real target inside shadow roots (e.target is the host).
-      const target = (e.composedPath()[0] ?? e.target) as Element;
-      if (isEditableElement(target)) {
+      const raw = (e.composedPath()[0] ?? e.target) as Element;
+      const target = editableFocusTarget(raw);
+      if (target && isEditableElement(target)) {
+        const currentEl = activeContextRef.current?.adapter?.getElement() ?? null;
+        if (activeContextRef.current?.type === "input" && currentEl === target) {
+          return;
+        }
+        if (
+          currentEl &&
+          currentEl !== target &&
+          (actionConfirmRef.current ||
+            loadingActionIdRef.current ||
+            cardActionIdRef.current ||
+            cardApplyTargetRef.current)
+        ) {
+          aiRequestIdRef.current += 1;
+          heldResponseRef.current = null;
+          setActionConfirm(null);
+          setRevealMenuOverride(false);
+          clearCardState();
+          setIsMenuOpen(false);
+        }
+
         // Clear saved focus when user focuses a new input to prevent focus stealing
         editorElementRef.current = null;
         savedSelectionRef.current = null;
@@ -944,24 +1033,27 @@ export default function App({
       }, 120);
     };
 
-    window.addEventListener("focusin", onFocusIn, true);
-    window.addEventListener("focusout", onFocusOut, true);
+    // Deep listeners: focus events inside same-origin iframes (LinkedIn messaging's
+    // interop iframe) never reach this window.
+    const removeFocusIn = addDeepEventListener("focusin", onFocusIn as EventListener, true);
+    const removeFocusOut = addDeepEventListener("focusout", onFocusOut as EventListener, true);
 
     // A field that already has focus when Hone loads (autofocused composer, a modal
     // opened before document_end, restored focus) never fires focusin. Adopt it.
     if (!activeContextRef.current) {
-      const active = resolveDeepActiveElement();
-      if (active && isEditableElement(active)) {
-        onFocusIn({ composedPath: () => [active], target: active } as unknown as FocusEvent);
+      const active = resolveDeepActiveElement() ?? findDeepActiveEditable(isEditableElement);
+      const target = active ? editableFocusTarget(active) : null;
+      if (target && isEditableElement(target)) {
+        onFocusIn({ composedPath: () => [target], target } as unknown as FocusEvent);
       }
     }
 
     return () => {
       if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
-      window.removeEventListener("focusin", onFocusIn, true);
-      window.removeEventListener("focusout", onFocusOut, true);
+      removeFocusIn();
+      removeFocusOut();
     };
-  }, [isCardOnly, applyContext]);
+  }, [isCardOnly, applyContext, clearCardState]);
 
   // ── Throttled rect updater ──
   const updateRect = useCallback(() => {
@@ -995,11 +1087,11 @@ export default function App({
 
     updateRect();
 
-    window.addEventListener("scroll", updateRect, {
+    const removeScroll = addDeepEventListener("scroll", updateRect, {
       passive: true,
       capture: true,
     });
-    window.addEventListener("resize", updateRect, { passive: true });
+    const removeResize = addDeepEventListener("resize", updateRect, { passive: true });
 
     const el = activeContext.adapter?.getElement();
     if (el) {
@@ -1009,8 +1101,8 @@ export default function App({
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
-      window.removeEventListener("scroll", updateRect, true);
-      window.removeEventListener("resize", updateRect);
+      removeScroll();
+      removeResize();
       if (el) {
         el.removeEventListener("input", updateRect);
       }
@@ -1041,35 +1133,46 @@ export default function App({
         }
       }
     };
-    document.addEventListener("mousedown", handleClick, true);
-    return () => document.removeEventListener("mousedown", handleClick, true);
+    // mousedown inside a child frame does not reach this document.
+    return addDeepEventListener("mousedown", handleClick as EventListener, true);
   }, [isMenuOpen, isCardOnly]);
 
   // ── MutationObserver: detect removed active element ──
   useEffect(() => {
-    const observer = new MutationObserver(() => {
+    const clearRemovedContext = () => {
       const ctx = activeContextRef.current;
       if (ctx?.adapter) {
         const el = ctx.adapter.getElement();
-        // isConnected, not document.contains: an editor inside a shadow root (X chat)
-        // is connected but never "contained" by the document.
-        if (!el.isConnected) {
+        // Verify connectivity through ancestor frames up to top document
+        // (an editor inside a removed iframe or shadow root is not valid).
+        if (!isConnectedToTopDocument(el)) {
+          aiRequestIdRef.current += 1;
+          heldResponseRef.current = null;
+          setActionConfirm(null);
           activeContextRef.current = null;
           setActiveContext(null);
           anchorRectRef.current = null;
           setAnchorRect(null);
+          clearCardState();
           setIsMenuOpen(false);
         }
       }
-    });
+    };
+
+    const observer = new MutationObserver(clearRemovedContext);
 
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
     });
+    // Same check for editors inside same-origin iframes (LinkedIn messaging) and shadow roots.
+    const stopDeep = observeDeepMutations(clearRemovedContext);
 
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      observer.disconnect();
+      stopDeep();
+    };
+  }, [clearCardState]);
 
   // ── Menu keyboard-nav indices (primary → custom → tone → length) ──
   const primaryActions = useMemo(() => actions.filter((a) => a.category === "primary"), [actions]);
@@ -1197,6 +1300,23 @@ export default function App({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      const rawTarget = (path[0] ?? e.target) as Element | null;
+      const inOverlay =
+        isInsideShadow.current ||
+        path.some((n) => n instanceof Element && n.id === "ai-assistant-root-container");
+      const editorEl =
+        cardApplyTargetRef.current?.adapter.getElement() ??
+        activeContextRef.current?.adapter?.getElement() ??
+        null;
+      const focusTarget = editableFocusTarget(rawTarget);
+      const inEditor = editorEl
+        ? path.includes(editorEl) ||
+          (rawTarget instanceof Node && editorEl.contains(rawTarget)) ||
+          focusTarget === editorEl
+        : (rawTarget?.ownerDocument ?? document) === document;
+      if (!inOverlay && !inEditor) return;
+
       if (shouldSuppressActivationKey(e, suppressKeysUntilRef.current)) {
         consumeKeyboardEvent(e);
         return;
@@ -1339,11 +1459,11 @@ export default function App({
       }
     };
 
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
+    const removeDown = addDeepEventListener("keydown", onKeyDown as EventListener, true);
+    const removeUp = addDeepEventListener("keyup", onKeyUp as EventListener, true);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
+      removeDown();
+      removeUp();
     };
   }, [
     isMenuOpen,
@@ -1472,8 +1592,7 @@ export default function App({
           underlines come from the CSS Custom Highlight API in the controller) */}
       {liveProofread &&
         proofreadElement &&
-        (proofreadElement instanceof HTMLInputElement ||
-          proofreadElement instanceof HTMLTextAreaElement) &&
+        (isNativeTextField(proofreadElement)) &&
         activeContext?.adapter &&
         !isAiProcessing && (
           <NativeProofreadUnderlines
@@ -1501,7 +1620,8 @@ export default function App({
       {showDot && (() => {
         const el = activeContext!.adapter?.getElement();
         if (!el) return null;
-        const elRect = el.getBoundingClientRect();
+        // Rects inside an iframe are relative to that frame's viewport.
+        const elRect = toTopViewport(el, el.getBoundingClientRect());
         return (
           <TriggerDot
             dotRef={dotRef}
@@ -1603,16 +1723,16 @@ function NativeProofreadUnderlines({
       if (!raf) raf = requestAnimationFrame(measure);
     };
     schedule();
-    window.addEventListener("scroll", schedule, { passive: true, capture: true });
-    window.addEventListener("resize", schedule, { passive: true });
+    const removeScroll = addDeepEventListener("scroll", schedule, { passive: true, capture: true });
+    const removeResize = addDeepEventListener("resize", schedule, { passive: true });
     const el = adapter.getElement();
     el.addEventListener("scroll", schedule, { passive: true });
     el.addEventListener("input", schedule);
 
     return () => {
       if (raf) cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
+      removeScroll();
+      removeResize();
       el.removeEventListener("scroll", schedule);
       el.removeEventListener("input", schedule);
     };

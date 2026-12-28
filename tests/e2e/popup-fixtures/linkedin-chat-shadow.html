@@ -1,0 +1,9 @@
+<!doctype html><html><body style="margin:0">
+<h1>Feed</h1>
+<div id="interop-outlet"></div>
+<script>
+const sr = document.getElementById("interop-outlet").attachShadow({mode:"open"});
+window.__sr = sr;
+sr.innerHTML = '<aside id="msg-overlay"><div class="msg-overlay-conversation-bubble" style="position:fixed;right:16px;bottom:0;width:340px;background:#1b1f23;color:#eee;border-radius:8px 8px 0 0;font-family:sans-serif">  <header style="padding:8px">Chat</header>  <form class="msg-form">    <div class="msg-form__msg-content-container" style="position:relative">      <div class="msg-form__contenteditable" id="ed" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Write a message…" style="min-height:110px;margin:8px;padding:10px;background:#2a2f35;border-radius:8px;outline:none"><p><br></p></div>      <button aria-label="Expand compose field" style="position:absolute;right:12px;top:4px">^</button>    </div>    <footer class="msg-form__footer" style="display:flex;gap:8px;padding:8px">      <button class="msg-form__footer-action" type="button">img</button>      <button class="msg-form__footer-action" type="button">attach</button>      <button class="msg-form__footer-action" type="button">GIF</button>      <button class="msg-form__send-button" type="submit">Send</button>    </footer>  </form></div></aside>';
+</script>
+</body></html>
