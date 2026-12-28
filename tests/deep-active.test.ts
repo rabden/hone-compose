@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { strict as assert } from "node:assert";
 
 class FakeShadowRoot {
+  nodeType = 11;
+  host = {};
   activeElement: unknown = null;
 }
 (globalThis as Record<string, unknown>).ShadowRoot = FakeShadowRoot;
@@ -38,5 +40,15 @@ test("shadow DOM: compares against the shadow root's activeElement", () => {
   // The document reports the shadow host as active; the field is still focused.
   assert.equal(isDeepActiveElement(el), true);
   shadow.activeElement = null;
+  assert.equal(isDeepActiveElement(el), false);
+});
+
+test("cross-realm shadow DOM: uses nodeType/host instead of instanceof ShadowRoot", () => {
+  const foreignShadow = { nodeType: 11, host: {}, activeElement: null as unknown };
+  const el = fakeElement(foreignShadow, foreignShadow.host);
+  foreignShadow.activeElement = el;
+  assert.equal(foreignShadow instanceof FakeShadowRoot, false);
+  assert.equal(isDeepActiveElement(el), true);
+  foreignShadow.activeElement = null;
   assert.equal(isDeepActiveElement(el), false);
 });

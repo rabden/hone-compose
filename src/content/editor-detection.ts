@@ -205,12 +205,17 @@ export function resolveVerificationScope(root: HTMLElement): HTMLElement {
   return root;
 }
 
+/** Realm-safe ShadowRoot check (works for shadow trees inside same-origin iframes). */
+export function isShadowRoot(node: Node | null): node is ShadowRoot {
+  return !!node && node.nodeType === 11 && "host" in node;
+}
+
 /**
  * Whether `element` has focus. Inside a shadow root (X chat) the document's
  * activeElement is the shadow host, so compare against the root's own activeElement.
  */
 export function isDeepActiveElement(element: Element): boolean {
   const root = element.getRootNode();
-  if (root instanceof ShadowRoot) return root.activeElement === element;
+  if (isShadowRoot(root)) return root.activeElement === element;
   return element.ownerDocument.activeElement === element;
 }

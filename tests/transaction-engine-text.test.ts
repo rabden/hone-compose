@@ -69,3 +69,20 @@ test("isUnchangedForTransaction ignores NBSP swaps only", () => {
   assert.equal(isUnchangedForTransaction(t, "a\u00a0b c"), true);
   assert.equal(isUnchangedForTransaction(t, "a B c"), false);
 });
+
+test("reflowed rejects merged paragraphs, extra blank lines, and partial whitespace deletions", () => {
+  // Merged paragraphs must not pass as landed.
+  assert.equal(assessReplacement(tx("a\nb", 0, 3, "first\nsecond"), "first second"), "diverged");
+  // Extra blank lines beyond expected must fail.
+  assert.equal(assessReplacement(tx("a\nb", 1, 2, "\n\n"), "a\n\n\nb"), "diverged");
+  assert.equal(assessReplacement(tx("old", 0, 3, "a\nb"), "a\n\nb"), "diverged");
+  // Partial newline and space deletions must fail.
+  assert.equal(assessReplacement(tx("a\n\n\nb", 1, 3, ""), "a\n\nb"), "diverged");
+  assert.equal(assessReplacement(tx("one   two", 3, 5, ""), "one  two"), "diverged");
+  // Space substituted for a newline must fail.
+  assert.equal(assessReplacement(tx("a b", 1, 2, "\n"), "a  b"), "diverged");
+  // Pure trailing newline partial deletion must fail.
+  assert.equal(assessReplacement(tx("hello\n\n", 5, 7, ""), "hello\n"), "diverged");
+  // Collapsed blank lines and added trailing empty paragraph still count as reflowed.
+  assert.equal(assessReplacement(tx("old", 0, 3, "Alpha\n\nBeta"), "Alpha\nBeta\n"), "reflowed");
+});

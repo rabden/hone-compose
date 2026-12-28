@@ -13,6 +13,7 @@
 import {
   detectEditorFramework,
   isXHost,
+  resolveDeepActiveElement,
   resolveEditorRoot,
   resolveTwitterComposeRoot,
   resolveVerificationScope,
@@ -153,7 +154,7 @@ function focusRoot(ctx: Ctx): void {
   } catch {
     // cross-origin parents are not ours to focus
   }
-  const active = ctx.doc.activeElement;
+  const active = resolveDeepActiveElement(ctx.doc);
   if (!active || (active !== ctx.root && !ctx.root.contains(active))) {
     ctx.root.focus({ preventScroll: true });
   }

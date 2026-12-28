@@ -108,6 +108,10 @@ function deepActiveElement(doc: Document): Element | null {
   return active;
 }
 
+function isShadowRoot(node: Node | null): node is ShadowRoot {
+  return !!node && node.nodeType === 11 && "host" in node;
+}
+
 function containsDeep(container: Element, node: Element): boolean {
   let current: Node | null = node;
   for (let depth = 0; current && depth < 32; depth++) {
@@ -117,7 +121,7 @@ function containsDeep(container: Element, node: Element): boolean {
       continue;
     }
     const root = current.getRootNode();
-    current = root instanceof ShadowRoot ? root.host : null;
+    current = isShadowRoot(root) ? root.host : null;
   }
   return false;
 }
@@ -160,18 +164,21 @@ export function promoteToTopLayer(host: HTMLElement): void {
 
 /**
  * Put the host where it can be seen and clicked: inside the active modal dialog
- * when there is one, otherwise directly under <html>. Then raise it to the top
- * of the top layer.
+ * when there is one, otherwise directly under <html>. Re-promote to the top of
+ * the top layer when moved, closed, or when another top-layer element opened.
  */
-export function placeOverlayHost(host: HTMLElement): void {
+export function placeOverlayHost(host: HTMLElement, forcePromote = false): void {
   const modal = findActiveModalDialog(host.ownerDocument, host);
   const parent: Node = modal ?? host.ownerDocument.documentElement;
+  let moved = false;
   if (host.parentNode !== parent) {
     parent.appendChild(host);
+    moved = true;
   } else if (!host.isConnected) {
     host.ownerDocument.documentElement.appendChild(host);
+    moved = true;
   }
-  if (supportsPopover(host) && (!isPopoverOpen(host) || host.parentNode === parent)) {
+  if (supportsPopover(host) && (moved || !isPopoverOpen(host) || forcePromote)) {
     promoteToTopLayer(host);
   }
 }
@@ -188,57 +195,8 @@ export function keepInTopLayer(host: HTMLElement): () => void {
   }
 
   let scheduled = 0;
-
+  let pendingPromote = false;
   let placing = false;
-  const place = () => {
-    watchShadowRoots(document);
-    placing = true;
-    try {
-      placeOverlayHost(host);
-    } finally {
-      // Let the mutations caused by the move itself be ignored.
-      setTimeout(() => {
-        placing = false;
-      }, 0);
-    }
-  };
-  const schedule = () => {
-    if (scheduled) return;
-    scheduled = requestAnimationFrame(() => {
-      scheduled = 0;
-      place();
-    });
-  };
-
-  // <dialog> and [popover] fire "toggle" when they open or close. It does not
-  // bubble, so listen in the capture phase. Our own hide/show must not loop.
-  const onToggle = (e: Event) => {
-    if (e.target === host) return;
-    const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === "DIALOG" || t.hasAttribute?.("popover"))) schedule();
-  };
-  const onHostToggle = () => {
-    if (popover && !isPopoverOpen(host)) schedule();
-  };
-  // Modals are often removed from the DOM instead of closed, and SPA modals can
-  // be inserted already open.
-
-  document.addEventListener("toggle", onToggle, true);
-  document.addEventListener("close", schedule, true);
-  document.addEventListener("fullscreenchange", schedule, true);
-  document.addEventListener("focusin", schedule, true);
-  host.addEventListener("toggle", onHostToggle);
-
-  const observer = new MutationObserver(() => {
-    if (placing) return;
-    if (!host.isConnected) {
-      schedule();
-      return;
-    }
-    const modal = findActiveModalDialog(host.ownerDocument, host);
-    const expected: Node = modal ?? host.ownerDocument.documentElement;
-    if (host.parentNode !== expected) schedule();
-  });
 
   const observerOptions: MutationObserverInit = {
     childList: true,
@@ -246,14 +204,86 @@ export function keepInTopLayer(host: HTMLElement): () => void {
     attributes: true,
     attributeFilter: ["open"],
   };
-  observer.observe(document, observerOptions);
+
   // Dialog/popover "toggle" and "close" events are not composed, and mutations
   // inside a shadow tree are invisible to a document observer. X chat renders its
   // composer (and dialogs) in an open shadow root, so watch every open shadow
   // root too; otherwise closing or removing such a dialog leaves Hone's host
   // inside the hidden or detached dialog until the next focus change.
   const observedShadows = new Set<ShadowRoot>();
+
+  const onToggle = (e: Event) => {
+    if (e.target === host) return;
+    const t = e.target as Element | null;
+    if (t && (t.tagName === "DIALOG" || t.hasAttribute?.("popover"))) {
+      schedule(isModalDialog(t) || isOpenPopover(t));
+    }
+  };
+  const onClose = () => schedule(false);
+  const onFocusIn = () => schedule(false);
+  const onFullscreen = () => schedule(true);
+  const onHostToggle = () => {
+    if (popover && !isPopoverOpen(host)) schedule(true);
+  };
+
+  const nodeTouchesTopLayer = (node: Node): boolean => {
+    if (node.nodeType !== 1) return false;
+    const el = node as Element;
+    if (el === host) return true;
+    if (el.tagName === "DIALOG" || el.hasAttribute("popover")) return true;
+    if ((el as HTMLElement).shadowRoot) return true;
+    if (el.contains(host)) return true;
+    return el.querySelector("dialog, [popover]") !== null;
+  };
+
+  const observer = new MutationObserver((records) => {
+    if (placing) return;
+    if (!host.isConnected) {
+      schedule(false);
+      return;
+    }
+    for (const record of records) {
+      if (record.type === "attributes") {
+        if ((record.target as Element).tagName === "DIALOG") {
+          schedule(true);
+          return;
+        }
+        continue;
+      }
+      for (const node of record.addedNodes) {
+        if (nodeTouchesTopLayer(node)) {
+          schedule(false);
+          return;
+        }
+      }
+      for (const node of record.removedNodes) {
+        if (nodeTouchesTopLayer(node)) {
+          schedule(false);
+          return;
+        }
+      }
+    }
+  });
+
   const watchShadowRoots = (root: Document | ShadowRoot) => {
+    let pruned = false;
+    if (root === document) {
+      for (const shadow of Array.from(observedShadows)) {
+        if (!shadow.host.isConnected) {
+          shadow.removeEventListener("toggle", onToggle, true);
+          shadow.removeEventListener("close", onClose, true);
+          observedShadows.delete(shadow);
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        observer.disconnect();
+        observer.observe(document, observerOptions);
+        for (const shadow of observedShadows) {
+          observer.observe(shadow, observerOptions);
+        }
+      }
+    }
     for (const el of Array.from(root.querySelectorAll("*"))) {
       const shadow = (el as HTMLElement).shadowRoot;
       if (!shadow) continue;
@@ -261,28 +291,60 @@ export function keepInTopLayer(host: HTMLElement): () => void {
         observedShadows.add(shadow);
         observer.observe(shadow, observerOptions);
         shadow.addEventListener("toggle", onToggle, true);
-        shadow.addEventListener("close", schedule, true);
+        shadow.addEventListener("close", onClose, true);
       }
       watchShadowRoots(shadow);
     }
   };
-  watchShadowRoots(document);
 
+  const place = (forcePromote: boolean) => {
+    watchShadowRoots(document);
+    placing = true;
+    try {
+      placeOverlayHost(host, forcePromote);
+    } finally {
+      // Let the mutations caused by the move itself be ignored.
+      setTimeout(() => {
+        placing = false;
+      }, 0);
+    }
+  };
+
+  const schedule = (forcePromote: boolean) => {
+    pendingPromote ||= forcePromote;
+    if (scheduled) return;
+    scheduled = requestAnimationFrame(() => {
+      const promote = pendingPromote;
+      pendingPromote = false;
+      scheduled = 0;
+      place(promote);
+    });
+  };
+
+  // <dialog> and [popover] fire "toggle" when they open or close. It does not
+  // bubble, so listen in the capture phase. Our own hide/show must not loop.
+  document.addEventListener("toggle", onToggle, true);
+  document.addEventListener("close", onClose, true);
+  document.addEventListener("fullscreenchange", onFullscreen, true);
+  document.addEventListener("focusin", onFocusIn, true);
+  host.addEventListener("toggle", onHostToggle);
+
+  observer.observe(document, observerOptions);
   // Initial placement, after every observer and listener it relies on exists.
-  place();
+  place(true);
 
   return () => {
     if (scheduled) cancelAnimationFrame(scheduled);
     observer.disconnect();
     for (const shadow of observedShadows) {
       shadow.removeEventListener("toggle", onToggle, true);
-      shadow.removeEventListener("close", schedule, true);
+      shadow.removeEventListener("close", onClose, true);
     }
     observedShadows.clear();
     document.removeEventListener("toggle", onToggle, true);
-    document.removeEventListener("close", schedule, true);
-    document.removeEventListener("fullscreenchange", schedule, true);
-    document.removeEventListener("focusin", schedule, true);
+    document.removeEventListener("close", onClose, true);
+    document.removeEventListener("fullscreenchange", onFullscreen, true);
+    document.removeEventListener("focusin", onFocusIn, true);
     host.removeEventListener("toggle", onHostToggle);
   };
 }

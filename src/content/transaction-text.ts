@@ -36,9 +36,27 @@ export function comparableText(text: string): string {
     .replace(/ +(?=\n|$)/g, "");
 }
 
-/** Most forgiving form: all whitespace runs collapse to one space. */
-function proseText(text: string): string {
-  return comparableText(text).replace(/\s+/g, " ").trim();
+/** Split text into non-newline segments and the lengths of newline runs between them. */
+function splitNewlineRuns(text: string): { texts: string[]; breaks: number[] } {
+  const texts: string[] = [];
+  const breaks: number[] = [];
+  let buf = "";
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n") {
+      texts.push(buf);
+      buf = "";
+      let count = 1;
+      while (i + 1 < text.length && text[i + 1] === "\n") {
+        count++;
+        i++;
+      }
+      breaks.push(count);
+    } else {
+      buf += text[i];
+    }
+  }
+  texts.push(buf);
+  return { texts, breaks };
 }
 
 export function locateTextSpan(
@@ -133,9 +151,9 @@ export function verifyTextReplacement(tx: TextTransaction, text: string): boolea
  * - exact:      byte-identical to the expected text
  * - equivalent: identical once benign editor normalization is ignored (NBSP, zero-width
  *               characters, invisible line-ending spaces)
- * - reflowed:   same prose, same untouched text outside the span, but the editor
- *               re-shaped line breaks (collapsed blank lines, added a trailing empty
- *               paragraph). Landed, but not byte-identical.
+ * - reflowed:   same text segments and untouched content outside the span, with blank
+ *               lines collapsed or layout edge newlines added/dropped. Rejects merged
+ *               paragraphs, extra blank lines, and partial whitespace deletions.
  * - unchanged:  nothing happened (safe to try another strategy)
  * - diverged:   something else happened (partial or foreign edit; never retry blindly)
  */
@@ -156,16 +174,21 @@ export function landed(state: LandingState): boolean {
 }
 
 /**
- * The text outside the span must be intact (modulo whitespace at the seams) and the
- * span must now read as the replacement once all whitespace runs are collapsed.
+ * Accepts benign block-editor reflows only: blank-line runs may collapse (never
+ * grow or disappear into a merged paragraph), and field-edge empty paragraphs
+ * (leading/trailing newlines) may be added or dropped. Pure whitespace edits
+ * must match exactly or equivalently.
  */
 function reflowed(tx: TextTransaction, text: string): boolean {
-  // Whitespace at the very edges of the field is layout, not prose: editors append an
-  // empty trailing paragraph or drop a leading blank line when they normalize blocks.
-  const before = comparableText(tx.beforeText.slice(0, tx.start)).replace(/^\s+/, "").replace(/\s+$/, "");
-  const after = comparableText(tx.beforeText.slice(tx.end)).replace(/^\s+/, "").replace(/\s+$/, "");
-  const cur = comparableText(text).trim();
-  if (!cur.startsWith(before) || !cur.endsWith(after) || before.length + after.length > cur.length) return false;
-  const middle = cur.slice(before.length, cur.length - after.length);
-  return proseText(middle) === proseText(tx.replacement);
+  if (!tx.expectedSlice.trim() && !tx.replacement.trim()) return false;
+  const expected = comparableText(expectedTextAfterReplace(tx)).replace(/^\n+|\n+$/g, "");
+  const cur = comparableText(text).replace(/^\n+|\n+$/g, "");
+  const e = splitNewlineRuns(expected);
+  const a = splitNewlineRuns(cur);
+  if (a.texts.length !== e.texts.length) return false;
+  if (!a.texts.every((segment, i) => segment === e.texts[i])) return false;
+  for (let i = 0; i < a.breaks.length; i++) {
+    if (a.breaks[i] < 1 || a.breaks[i] > e.breaks[i]) return false;
+  }
+  return true;
 }

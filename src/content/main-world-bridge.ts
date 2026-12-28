@@ -13,14 +13,13 @@ import {
 import {
   assessReplacement,
   expectedTextAfterReplace,
-  isCurrentTextTransaction,
   isUnchangedForTransaction,
   isValidTextTransaction,
   landed,
   normalizeReplacementText,
   type TextTransaction,
 } from "./transaction-text";
-import { resolveDeepActiveElement } from "./editor-detection";
+import { isShadowRoot, resolveDeepActiveElement } from "./editor-detection";
 
 type FiberNode = {
   memoizedProps?: Record<string, unknown>;
@@ -430,11 +429,13 @@ function runNativeInputTransaction(
   tx: TextTransaction,
 ): boolean {
   const textarea = element.tagName === "TEXTAREA";
-  if (!element.isConnected || (element.getRootNode() instanceof ShadowRoot
-        ? (element.getRootNode() as ShadowRoot).activeElement !== element
-        : element.ownerDocument.activeElement !== element) ||
+  const rootNode = element.getRootNode();
+  const focused = isShadowRoot(rootNode)
+    ? rootNode.activeElement === element
+    : element.ownerDocument.activeElement === element;
+  if (!element.isConnected || !focused ||
       element.selectionStart !== tx.start || element.selectionEnd !== tx.end ||
-      !isCurrentTextTransaction(tx, element.value) ||
+      !isUnchangedForTransaction(tx, element.value) ||
       tx.replacement !== normalizeReplacementText(tx.replacement) ||
       (!textarea && /[\r\n]/.test(expectedTextAfterReplace(tx)))) return false;
   const win = (element.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
@@ -442,10 +443,11 @@ function runNativeInputTransaction(
   const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
   if (!setter) return false;
   // No await or host callback may occur between this check and the setter.
-  if (!isCurrentTextTransaction(tx, element.value)) return false;
+  const current = element.value;
+  if (!isUnchangedForTransaction(tx, current)) return false;
   setter.call(element, expectedTextAfterReplace(tx));
   const tracker = (element as typeof element & { _valueTracker?: { setValue: (value: string) => void } })._valueTracker;
-  tracker?.setValue(tx.beforeText);
+  tracker?.setValue(current);
   const caret = tx.start + tx.replacement.length;
   element.setSelectionRange(caret, caret);
   element.dispatchEvent(new Event("input", { bubbles: true }));

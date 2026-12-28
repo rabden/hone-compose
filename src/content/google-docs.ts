@@ -117,7 +117,9 @@ export class GoogleDocsAdapter implements EditableAdapter {
       if (!/\s$/.test(text)) text = text + trail;
     }
     text = head + text + tail;
-    if (text === current) return { committed: true, confidence: 1, suggestClipboardPaste: false, strategy: "noop" };
+    if (canonicalizeSpaces(text) === canonicalizeSpaces(current)) {
+      return { committed: true, confidence: 1, suggestClipboardPaste: false, strategy: "noop" };
+    }
 
     const before = this.caretSignature();
     target.focus({ preventScroll: true });
@@ -138,7 +140,7 @@ export class GoogleDocsAdapter implements EditableAdapter {
       }
     }
     // Selection still intact: Docs ignored the paste, so a manual Ctrl+V is safe.
-    return this.readSelectedText() === current
+    return canonicalizeSpaces(this.readSelectedText()) === canonicalizeSpaces(current)
       ? untouched
       : { committed: false, confidence: 0, suggestClipboardPaste: false, diverged: true };
   }
