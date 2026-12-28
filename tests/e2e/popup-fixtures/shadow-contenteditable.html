@@ -1,0 +1,7 @@
+<!doctype html><html><body>
+<div id="host"></div>
+<script>
+const sr = document.getElementById("host").attachShadow({mode:"open"});
+window.__sr = sr;
+sr.innerHTML = '<div id="ed" contenteditable="true" style="min-height:120px;border:1px solid #999;padding:8px;width:600px"></div>';
+</script></body></html>

@@ -1,0 +1,11 @@
+<!doctype html><html><body style="margin:0"><h1>Feed</h1><div id="interop-outlet"></div>
+<script>
+const sr = document.getElementById("interop-outlet").attachShadow({mode:"open"});
+window.__sr = sr;
+const f = document.createElement("iframe");
+f.setAttribute("data-testid", "interop-iframe");
+f.style.cssText = "width:100vw;height:100vh;position:absolute;top:0;left:0;border:0";
+sr.appendChild(f);
+const d = f.contentDocument;
+d.open(); d.write("<!doctype html><html><body style=\"margin:0\"><div class=\"msg-overlay-conversation-bubble\" style=\"position:fixed;right:16px;bottom:0;width:340px;background:#1b1f23;color:#eee;border-radius:8px 8px 0 0;font-family:sans-serif\"><header style=\"padding:8px\">Chat</header><form class=\"msg-form\"><div class=\"msg-form__msg-content-container\" style=\"position:relative\"><div class=\"msg-form__contenteditable\" id=\"ed\" contenteditable=\"true\" role=\"textbox\" aria-multiline=\"true\" aria-label=\"Write a message…\" style=\"min-height:110px;margin:8px;padding:10px;background:#2a2f35;border-radius:8px;outline:none\"><p><br></p></div></div><footer class=\"msg-form__footer\" style=\"display:flex;gap:8px;padding:8px\"><button class=\"msg-form__send-button\" type=\"submit\">Send</button></footer></form></div></body></html>"); d.close();
+</script></body></html>

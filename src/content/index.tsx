@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './app';
 import cssText from './content.css?inline';
 import { isEditableElement, resolveDeepActiveElement } from './adapters';
+import { addDeepEventListener, findDeepActiveEditable } from './frame-events';
 import { keepInTopLayer } from './top-layer';
 
 const EXISTING_ID = 'ai-assistant-root-container';
@@ -100,9 +101,14 @@ function matchesBootstrapShortcut(e: KeyboardEvent, sc: BootstrapShortcut): bool
   );
 }
 
+let removeBootstrapFocusIn: (() => void) | null = null;
+let removeBootstrapKeyDown: (() => void) | null = null;
+
 function detachBootstrapListeners() {
-  window.removeEventListener('focusin', handleFocusIn, true);
-  window.removeEventListener('keydown', handleKeyDown, true);
+  removeBootstrapFocusIn?.();
+  removeBootstrapFocusIn = null;
+  removeBootstrapKeyDown?.();
+  removeBootstrapKeyDown = null;
   chrome.runtime.onMessage.removeListener(handleCommand);
   chrome.storage.onChanged.removeListener(handleBootstrapStorageChange);
   if (waitingForBody) {
@@ -237,15 +243,18 @@ function handleCommand(
 }
 
 // Lightweight lazy bootstrap: do not inject Shadow DOM, styles, React, or
-// observers until the user focuses a real non-sensitive editable field or
-// triggers Hone via shortcut/command. Harper WASM loads only on typing.
-const initialActive = resolveDeepActiveElement();
+// observers until the user focuses a real non-sensitive editable field (including
+// same-origin descendant frames) or triggers Hone via shortcut/command.
+const initialActive = resolveDeepActiveElement() ?? findDeepActiveEditable(isEditableElement);
 if (initialActive && isEditableElement(initialActive)) {
   mount({ initialTarget: initialActive });
 } else {
   loadBootstrapShortcuts();
   chrome.storage.onChanged.addListener(handleBootstrapStorageChange);
-  window.addEventListener('focusin', handleFocusIn, { capture: true, passive: true });
-  window.addEventListener('keydown', handleKeyDown, true);
+  removeBootstrapFocusIn = addDeepEventListener('focusin', handleFocusIn as EventListener, {
+    capture: true,
+    passive: true,
+  });
+  removeBootstrapKeyDown = addDeepEventListener('keydown', handleKeyDown as EventListener, true);
   chrome.runtime.onMessage.addListener(handleCommand);
 }

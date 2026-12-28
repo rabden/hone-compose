@@ -295,6 +295,168 @@ for (const mode of ["close", "remove"]) {
   await page.close();
 }
 
+// LinkedIn chat / messaging composer. LinkedIn renders messaging (the bottom-right
+// chat bubbles and the /messaging page) inside a same-origin
+// iframe[data-testid="interop-iframe"], sometimes nested in the #interop-outlet
+// shadow root; other sessions mount the bubble in that shadow root directly.
+// Events inside a child frame never reach the top document, so Hone listens to
+// same-origin frame documents itself and keeps its single overlay in the top frame.
+{
+  const chatField = async (page) => {
+    for (const f of page.frames()) {
+      const has = await f.evaluate(() => !!(document.getElementById("ed") || window.__sr?.getElementById("ed"))).catch(() => false);
+      if (has) return f;
+    }
+    return null;
+  };
+  const chatText = (frame) => frame.evaluate(() => (document.getElementById("ed") || window.__sr.getElementById("ed")).innerText);
+  const focusChat = (frame) => frame.evaluate(() => (document.getElementById("ed") || window.__sr.getElementById("ed")).focus());
+  const hoverChatTypo = async (page, frame) => {
+    const box = await frame.evaluate(() => {
+      const el = document.getElementById("ed") || window.__sr.getElementById("ed");
+      const w = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const i = n.data.indexOf("teh");
+        if (i < 0) continue;
+        const r = el.ownerDocument.createRange();
+        r.setStart(n, i);
+        r.setEnd(n, i + 3);
+        const b = r.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      }
+      return null;
+    });
+    if (!box) return false;
+    const fe = frame === page.mainFrame() ? null : await frame.frameElement();
+    const fo = fe ? await fe.boundingBox() : { x: 0, y: 0 };
+    await page.mouse.move(fo.x + box.x - 40, fo.y + box.y + 50);
+    await page.mouse.move(fo.x + box.x, fo.y + box.y);
+    await page.waitForTimeout(200);
+    await page.mouse.move(fo.x + box.x + 1, fo.y + box.y);
+    await page.waitForTimeout(1000);
+    return true;
+  };
+  // Dot sits inside the field's bottom-right corner, in top-viewport coordinates.
+  const dotPlacement = async (page, frame) => {
+    const field = await frame.evaluate(() => {
+      const r = (document.getElementById("ed") || window.__sr.getElementById("ed")).getBoundingClientRect();
+      return { right: r.right, bottom: r.bottom, left: r.left, top: r.top };
+    });
+    const fe = frame === page.mainFrame() ? null : await frame.frameElement();
+    const fo = fe ? await fe.boundingBox() : { x: 0, y: 0 };
+    const dot = await evaluate(page, () => {
+      const d = dotEl();
+      if (!d) return null;
+      const r = d.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    });
+    if (!dot) return { ok: false, dot };
+    const right = fo.x + field.right;
+    const bottom = fo.y + field.bottom;
+    const ok = dot.right <= right + 2 && dot.right >= right - 32 && dot.bottom <= bottom + 2 && dot.bottom >= bottom - 32;
+    return { ok, dot, fieldRight: right, fieldBottom: bottom };
+  };
+  const hostCount = async (page) => {
+    let n = 0;
+    for (const f of page.frames()) {
+      n += await f.evaluate(() => {
+        let c = document.querySelectorAll("#ai-assistant-root-container").length;
+        for (const el of document.querySelectorAll("*")) if (el.shadowRoot && el.id !== "ai-assistant-root-container") c += el.shadowRoot.querySelectorAll("#ai-assistant-root-container").length;
+        return c;
+      }).catch(() => 0);
+    }
+    return n;
+  };
+
+  const CHAT = [
+    { name: "linkedin-chat-iframe", page: "linkedin-chat-iframe.html" },
+    { name: "linkedin-chat-shadow", page: "linkedin-chat-shadow.html" },
+    { name: "linkedin-chat-shadow-iframe", page: "linkedin-chat-shadow-iframe.html" },
+    { name: "linkedin-chat-late-offset-iframe", page: "linkedin-chat-late-iframe.html", open: "#open" },
+    { name: "shadow-contenteditable", page: "shadow-contenteditable.html" },
+  ];
+  for (const sc of CHAT) {
+    const page = await ctx.newPage();
+    const checks = {};
+    const check = (name, ok, detail) => {
+      checks[name] = ok ? "PASS" : `FAIL${detail !== undefined ? " " + JSON.stringify(detail) : ""}`;
+      if (!ok) failures++;
+    };
+    try {
+      await page.goto(base + sc.page);
+      await page.waitForTimeout(800);
+      if (sc.open) {
+        await page.click(sc.open);
+        await page.waitForTimeout(1200);
+      }
+      const frame = await chatField(page);
+      if (!frame) throw new Error("chat composer not found");
+      await focusChat(frame);
+      await page.keyboard.type("This is teh first sentence here.");
+      await page.keyboard.press("Shift+Enter");
+      await page.keyboard.type("A second paragraph stays the same.");
+      await page.waitForTimeout(2500);
+
+      const dot = await evaluate(page, () => uiState(dotEl()));
+      check("dot-visible", dot.present && dot.sized && dot.reachable, dot);
+      const placed = await dotPlacement(page, frame);
+      check("dot-positioned-in-field", placed.ok, placed);
+      const hosts = await hostCount(page);
+      check("single-overlay", hosts === 1, hosts);
+
+      await hoverChatTypo(page, frame);
+      const card = await evaluate(page, () => uiState(cardEl()));
+      check("spell-card-opens", card.present && card.sized && card.reachable, card);
+      await page.waitForTimeout(600);
+      const cardStays = await evaluate(page, () => uiState(cardEl()));
+      check("spell-card-stays-open", cardStays.present && cardStays.reachable, cardStays);
+      const beforeFix = await chatText(frame);
+      const fix = await centerOf(page, "card", "the");
+      if (fix) {
+        await page.mouse.move(fix.x, fix.y);
+        await page.mouse.down();
+        await page.mouse.up();
+        await page.waitForTimeout(1200);
+      }
+      const fixed = await chatText(frame);
+      const expectedFixed = beforeFix.replace("teh", "the");
+      check(
+        "spell-card-applies-fix",
+        beforeFix.includes("teh") && fixed === expectedFixed && /This is the first sentence here\./.test(fixed) && /A second paragraph stays the same\./.test(fixed),
+        { beforeFix, fixed },
+      );
+
+      await focusChat(frame);
+      await page.waitForTimeout(300);
+      const dotPos = await centerOf(page, "dot");
+      if (dotPos) {
+        await page.mouse.click(dotPos.x, dotPos.y);
+        await page.waitForTimeout(700);
+      }
+      const menu = await evaluate(page, () => uiState(menuEl()));
+      check("options-menu-opens", menu.present && menu.sized && menu.reachable, menu);
+      await page.waitForTimeout(800);
+      const menuStays = await evaluate(page, () => uiState(menuEl()));
+      check("options-menu-stays-open", menuStays.present && menuStays.reachable, menuStays);
+
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      check("options-menu-closes-on-escape", await evaluate(page, () => !menuEl()));
+
+      await focusChat(frame);
+      await page.keyboard.press("Alt+Shift+D");
+      await page.waitForTimeout(700);
+      const shortcutMenu = await evaluate(page, () => uiState(menuEl()));
+      check("options-menu-opens-via-shortcut", shortcutMenu.present && shortcutMenu.reachable, shortcutMenu);
+    } catch (e) {
+      check("error", false, String(e).slice(0, 200));
+    }
+    results.push({ scenario: sc.name, ...checks });
+    console.log(JSON.stringify({ scenario: sc.name, ...checks }));
+    await page.close();
+  }
+}
+
 await ctx.close();
 server.close();
 const total = results.flatMap((r) => Object.values(r).slice(1)).length;
