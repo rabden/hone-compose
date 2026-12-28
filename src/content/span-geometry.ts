@@ -8,14 +8,22 @@ import type { EditableAdapter } from "./adapters";
 let rangeMirror: HTMLDivElement | null = null;
 
 function getRangeMirror(): HTMLDivElement {
-  if (!rangeMirror) {
+  if (!rangeMirror || !rangeMirror.isConnected) {
     rangeMirror = document.createElement("div");
     rangeMirror.setAttribute("aria-hidden", "true");
     rangeMirror.style.cssText =
       "position:fixed;overflow:hidden;visibility:hidden;pointer-events:none;z-index:-1;box-sizing:border-box;margin:0;";
-    document.body.appendChild(rangeMirror);
+    (document.body ?? document.documentElement).appendChild(rangeMirror);
   }
   return rangeMirror;
+}
+
+/** Clear any copied draft text and detach the offscreen mirror node. */
+export function clearRangeMirror(): void {
+  if (!rangeMirror) return;
+  rangeMirror.textContent = "";
+  rangeMirror.remove();
+  rangeMirror = null;
 }
 
 function applyNativeMirrorStyles(
@@ -58,8 +66,9 @@ export function getSpansClientRects(
   const native = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
   let map: ReturnType<typeof getPlainTextMap>;
   let clip: DOMRect | undefined;
+  let mirror: HTMLDivElement | null = null;
   if (native) {
-    const mirror = getRangeMirror();
+    mirror = getRangeMirror();
     clip = el.getBoundingClientRect();
     applyNativeMirrorStyles(mirror, el, getComputedStyle(el), clip);
     mirror.textContent = el.value;
@@ -69,20 +78,24 @@ export function getSpansClientRects(
   } else {
     map = getPlainTextMap(el);
   }
-  // All writes happen before the first range read, avoiding per-issue layout.
-  return spans.map(({ start, end }) => {
-    if (end <= start || start < 0 || end > map.text.length) return [];
-    const { from, to } = map.rangePoints(start, end);
-    const range = document.createRange();
-    range.setStart(from.node, from.offset);
-    range.setEnd(to.node, to.offset);
-    return Array.from(range.getClientRects()).flatMap((rect) => {
-      const left = Math.max(rect.left, clip?.left ?? rect.left);
-      const right = Math.min(rect.right, clip?.right ?? rect.right);
-      if (right <= left || rect.height <= 0 || clip && (rect.bottom > clip.bottom || rect.top < clip.top)) return [];
-      return [new DOMRect(left, rect.top, right - left, rect.height)];
+  try {
+    // All writes happen before the first range read, avoiding per-issue layout.
+    return spans.map(({ start, end }) => {
+      if (end <= start || start < 0 || end > map.text.length) return [];
+      const { from, to } = map.rangePoints(start, end);
+      const range = document.createRange();
+      range.setStart(from.node, from.offset);
+      range.setEnd(to.node, to.offset);
+      return Array.from(range.getClientRects()).flatMap((rect) => {
+        const left = Math.max(rect.left, clip?.left ?? rect.left);
+        const right = Math.min(rect.right, clip?.right ?? rect.right);
+        if (right <= left || rect.height <= 0 || clip && (rect.bottom > clip.bottom || rect.top < clip.top)) return [];
+        return [new DOMRect(left, rect.top, right - left, rect.height)];
+      });
     });
-  });
+  } finally {
+    if (mirror) mirror.textContent = "";
+  }
 }
 
 export function getSpanClientRects(adapter: EditableAdapter, start: number, end: number): DOMRect[] {

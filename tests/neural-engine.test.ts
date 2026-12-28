@@ -1,0 +1,174 @@
+import { test } from "node:test";
+import { strict as assert } from "node:assert";
+import { registerHooks } from "node:module";
+
+const sourceRoot = new URL("../src/", import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith(".") && context.parentURL?.startsWith(sourceRoot)) {
+      const url = new URL(specifier, context.parentURL);
+      if (!/\.[a-z]+$/i.test(url.pathname)) url.pathname += ".ts";
+      return nextResolve(url.href, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { buildSymSpellBinary, CompactSymSpell } = await import("../src/background/neural/symspell.ts");
+const { WordPieceTokenizer } = await import("../src/background/neural/wordpiece.ts");
+const { ElectraEngine, deterministicGrammarFix } = await import("../src/background/neural/electra-engine.ts");
+
+const SAMPLE_FREQ = [
+  "the 23135851162",
+  "of 13151942776",
+  "and 12997637966",
+  "to 12136980858",
+  "receive 50000000",
+  "relieve 10000000",
+  "definitely 40000000",
+  "separate 35000000",
+  "accommodate 20000000",
+  "apple 30000000",
+  "cat 25000000",
+  "dog 24000000",
+  "hello 15000000",
+  "their 90000000",
+  "there 95000000",
+  "save 45000000",
+  "safe 40000000",
+  "do 80000000",
+].join("\n");
+
+const SAMPLE_BIGRAM = [
+  "to save 5000000",
+  "the safe 2000000",
+].join("\n");
+
+test("CompactSymSpell round-trips binary pack, contractions, user words, and typos", () => {
+  const bin = buildSymSpellBinary(SAMPLE_FREQ, SAMPLE_BIGRAM);
+  const dict = new CompactSymSpell(bin);
+
+  assert.equal(dict.contains("the"), true);
+  assert.equal(dict.contains("Hello"), true);
+  assert.equal(dict.contains("apple's"), true);
+  assert.equal(dict.contains("don't"), true);
+  assert.equal(dict.contains("don\u2019t"), true);
+  assert.equal(dict.contains("mybrandname"), false);
+  dict.addWord("MyBrandName");
+  assert.equal(dict.contains("mybrandname"), true);
+
+  assert.equal(dict.suggestFastContextual("teh").fixes[0]?.replacement, "the");
+  assert.equal(dict.suggestFastContextual("Teh").fixes[0]?.replacement, "The");
+  assert.equal(dict.suggestFastContextual("recieve").fixes[0]?.replacement, "receive");
+  assert.equal(dict.suggestFastContextual("definately").fixes[0]?.replacement, "definitely");
+  assert.equal(dict.suggestFastContextual("seperate").fixes[0]?.replacement, "separate");
+  assert.equal(dict.suggestFastContextual("accomodate").fixes[0]?.replacement, "accommodate");
+});
+
+test("WordPieceTokenizer tracks exact UTF-16 offsets across emoji and punctuation", () => {
+  const vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "hello", "world", "!", "a", "##b", "cafe"].join("\n");
+  const tok = new WordPieceTokenizer(vocab, 64);
+  const text = "😀 Café! ab hello";
+  const enc = tok.encode(text);
+
+  assert.equal(enc.inputIds[0], 2n); // [CLS]
+  assert.equal(enc.inputIds[enc.inputIds.length - 1], 3n); // [SEP]
+  // Find "hello" token and verify exact UTF-16 slice
+  const helloId = 4n;
+  const idx = Array.from(enc.inputIds).indexOf(helloId);
+  assert.ok(idx > 0);
+  assert.equal(text.slice(enc.offsetStarts[idx], enc.offsetEnds[idx]), "hello");
+  // Accent stripping maps "Café" -> "cafe"
+  const cafeIdx = Array.from(enc.inputIds).indexOf(9n);
+  assert.ok(cafeIdx > 0);
+  assert.equal(text.slice(enc.offsetStarts[cafeIdx], enc.offsetEnds[cafeIdx]), "Café");
+});
+
+test("deterministicGrammarFix handles a/an exceptions and repeated words", () => {
+  assert.equal(deterministicGrammarFix("a", undefined, "apple")?.fixes[0]?.replacement, "an");
+  assert.equal(deterministicGrammarFix("A", undefined, "apple")?.fixes[0]?.replacement, "An");
+  assert.equal(deterministicGrammarFix("an", undefined, "cat")?.fixes[0]?.replacement, "a");
+  assert.equal(deterministicGrammarFix("an", undefined, "hour"), null);
+  assert.equal(deterministicGrammarFix("a", undefined, "university"), null);
+  assert.equal(deterministicGrammarFix("the", "the", "dog")?.fixes[0]?.replacement, "");
+  assert.equal(deterministicGrammarFix("that", "that", "works"), null);
+});
+
+test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, ignores, and disposes tensors", async () => {
+  const bin = buildSymSpellBinary(SAMPLE_FREQ, SAMPLE_BIGRAM);
+  const symspell = new CompactSymSpell(bin);
+  const vocab = [
+    "[PAD]", "[UNK]", "[CLS]", "[SEP]",
+    "i", "want", "to", "safe", "save", "teh", "cat", "the", "a", "apple",
+  ].join("\n");
+  const tokenizer = new WordPieceTokenizer(vocab, 64);
+
+  let disposed = 0;
+  let runs = 0;
+  const fakeSession = {
+    async run(feeds: Record<string, { dims: readonly number[]; data: ArrayLike<number> | Float32Array }>) {
+      runs++;
+      const [batch, seqLen] = feeds.input_ids.dims;
+      const logits = new Float32Array(batch * seqLen * 2);
+      const ids = feeds.input_ids.data as BigInt64Array;
+      for (let b = 0; b < batch; b++) {
+        for (let i = 0; i < seqLen; i++) {
+          const id = Number(ids[b * seqLen + i]);
+          // Flag "safe" (id=7) with high error prob (softmax ~0.92), everything else clean (~0.02).
+          const isBad = id === 7;
+          logits[(b * seqLen + i) * 2] = isBad ? -1.2 : 2.0;
+          logits[(b * seqLen + i) * 2 + 1] = isBad ? 1.2 : -2.0;
+        }
+      }
+      return {
+        logits: {
+          dims: [batch, seqLen, 2],
+          data: logits,
+          dispose() {
+            disposed++;
+          },
+        },
+      };
+    },
+  };
+
+  const engine = new ElectraEngine(
+    fakeSession,
+    {
+      createTensor: (_type, data, dims) => ({
+        dims,
+        data,
+        dispose() {
+          disposed++;
+        },
+      }),
+    },
+    tokenizer,
+    symspell,
+  );
+
+  const text = "I want to safe teh a apple.";
+  const issues = await engine.check(text);
+  assert.ok(runs >= 2, "Expected base pass + batched rerank pass");
+  assert.ok(disposed > 0, "Expected tensors to be disposed");
+
+  const safeIssue = issues.find((i) => text.slice(i.start, i.end) === "safe");
+  assert.ok(safeIssue, "Expected neural grammar flag on 'safe'");
+  assert.equal(safeIssue.kind, "grammar");
+  assert.equal(safeIssue.fixes[0]?.replacement, "save");
+
+  const tehIssue = issues.find((i) => text.slice(i.start, i.end) === "teh");
+  assert.ok(tehIssue, "Expected spelling flag on 'teh'");
+  assert.equal(tehIssue.kind, "spelling");
+  assert.equal(tehIssue.fixes[0]?.replacement, "the");
+
+  const aIssue = issues.find((i) => text.slice(i.start, i.end) === "a");
+  assert.ok(aIssue, "Expected deterministic a/an flag on 'a'");
+  assert.equal(aIssue.fixes[0]?.replacement, "an");
+
+  // Persistent ignore hash filters the ignored issue cleanly.
+  const ignored = await engine.check(text, {
+    isIgnoredHash: (h) => h === tehIssue.contextHash,
+  });
+  assert.equal(ignored.some((i) => text.slice(i.start, i.end) === "teh"), false);
+});

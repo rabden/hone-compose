@@ -202,6 +202,7 @@ export default function Options() {
   const [previewInCard, setPreviewInCard] = useState(true);
   const [enableProviderFallback, setEnableProviderFallback] = useState(true);
   const [liveProofread, setLiveProofread] = useState(true);
+  const [proofreadEngine, setProofreadEngine] = useState<"harper" | "electra">("harper");
 
   // History limit
   const [historyLimit, setHistoryLimit] = useState(1000);
@@ -284,6 +285,7 @@ export default function Options() {
         "previewInCard",
         "enableProviderFallback",
         "liveProofread",
+        "proofreadEngine",
         "historyLimit",
         "history",
       ])
@@ -338,6 +340,7 @@ export default function Options() {
         setPreviewInCard(res.previewInCard !== undefined ? !!res.previewInCard : true);
         setEnableProviderFallback(res.enableProviderFallback !== false);
         setLiveProofread(res.liveProofread !== undefined ? !!res.liveProofread : true);
+        setProofreadEngine(res.proofreadEngine === "electra" ? "electra" : "harper");
 
         setHistoryLimit(
           typeof res.historyLimit === "number"
@@ -466,6 +469,7 @@ export default function Options() {
         previewInCard,
         enableProviderFallback,
         liveProofread,
+        proofreadEngine,
         historyLimit,
       })
       .catch(console.error);
@@ -485,6 +489,7 @@ export default function Options() {
     previewInCard,
     enableProviderFallback,
     liveProofread,
+    proofreadEngine,
     historyLimit,
   ]);
 
@@ -800,6 +805,8 @@ export default function Options() {
                     setEnableProviderFallback={setEnableProviderFallback}
                     liveProofread={liveProofread}
                     setLiveProofread={setLiveProofread}
+                    proofreadEngine={proofreadEngine}
+                    setProofreadEngine={setProofreadEngine}
                     historyLimit={historyLimit}
                     setHistoryLimit={setHistoryLimit}
                   />

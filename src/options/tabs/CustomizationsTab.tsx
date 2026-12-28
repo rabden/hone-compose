@@ -1,6 +1,18 @@
+import { useEffect, useState } from "react";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { SwitchCardGroup } from "@/components/ui/switch-card";
+import { RadioCardGroup } from "@/components/ui/radio-card";
+import { Button } from "@/components/ui/button";
+import {
+  deleteNeuralPack,
+  downloadNeuralPack,
+  getNeuralPackStatus,
+  type NeuralDownloadProgress,
+  type NeuralPackStatus,
+} from "@/background/neural/model-store";
+
+export type ProofreadEngineSetting = "harper" | "electra";
 
 interface CustomizationsTabProps {
   hideDot: boolean;
@@ -11,8 +23,23 @@ interface CustomizationsTabProps {
   setEnableProviderFallback: (val: boolean) => void;
   liveProofread: boolean;
   setLiveProofread: (val: boolean) => void;
+  proofreadEngine: ProofreadEngineSetting;
+  setProofreadEngine: (val: ProofreadEngineSetting) => void;
   historyLimit: number;
   setHistoryLimit: (val: number) => void;
+}
+
+const STAGE_LABEL: Record<NeuralDownloadProgress["stage"], string> = {
+  model: "Downloading model…",
+  vocab: "Downloading vocabulary…",
+  dictionary: "Downloading dictionary…",
+  compiling: "Optimizing dictionary…",
+  saving: "Saving locally…",
+  done: "Ready",
+};
+
+function formatMB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export default function CustomizationsTab({
@@ -24,9 +51,44 @@ export default function CustomizationsTab({
   setEnableProviderFallback,
   liveProofread,
   setLiveProofread,
+  proofreadEngine,
+  setProofreadEngine,
   historyLimit,
   setHistoryLimit,
 }: CustomizationsTabProps) {
+  const [packStatus, setPackStatus] = useState<NeuralPackStatus>({ ready: false, totalBytes: 0 });
+  const [downloadProgress, setDownloadProgress] = useState<NeuralDownloadProgress | null>(null);
+  const [packError, setPackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void getNeuralPackStatus().then(setPackStatus);
+  }, []);
+
+  const isDownloading = downloadProgress !== null && downloadProgress.stage !== "done";
+
+  const handleDownload = async () => {
+    setPackError(null);
+    setDownloadProgress({ stage: "model", percent: 1 });
+    try {
+      const next = await downloadNeuralPack((p) => setDownloadProgress(p));
+      setPackStatus(next);
+      setProofreadEngine("electra");
+      setDownloadProgress(null);
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : String(err));
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    setPackError(null);
+    await deleteNeuralPack();
+    setPackStatus({ ready: false, totalBytes: 0 });
+    if (proofreadEngine === "electra") {
+      setProofreadEngine("harper");
+    }
+  };
+
   return (
     <div className="flex flex-col gap-10 animate-in fade-in duration-500 w-full py-4 mx-auto max-w-4xl">
       <div className="space-y-3">
@@ -110,25 +172,107 @@ export default function CustomizationsTab({
               Live Proofreading
             </Label>
             <p className="text-[10px] text-muted-foreground/70 mt-1 leading-normal">
-              Spelling and grammar are checked locally with Harper as you type
-              (after a short pause). Errors are underlined in the field, and
-              hovering one opens a card with every suggested fix. Nothing is
-              sent anywhere — the check runs entirely in your browser.
+              Spelling and grammar are checked locally in a dedicated worker as
+              you type (after a short pause). Nothing is sent anywhere — the
+              check runs entirely in your browser and unloads after 45 seconds
+              of idle time.
             </p>
           </div>
-          <div className="md:col-span-2">
+          <div className="md:col-span-2 flex flex-col gap-3">
             <SwitchCardGroup
               items={[
                 {
                   id: "live-proofread",
                   label: "Underline errors while typing",
                   description:
-                    "Red underlines for spelling, blue for grammar. Hover or click an underlined word or phrase to review Harper's fixes, apply one, add it to your dictionary, or ignore it for good.",
+                    "Red underlines for spelling, blue for grammar. Hover or click an underlined word or phrase to review fixes, apply one, add it to your dictionary, or ignore it for good.",
                   checked: liveProofread,
                   onCheckedChange: (checked: boolean) => setLiveProofread(checked),
                 },
               ]}
             />
+
+            <div className="flex flex-col gap-2 rounded-3xl border border-border/20 p-3">
+              <div className="px-1">
+                <Label className="text-xs font-semibold text-foreground">
+                  Local engine
+                </Label>
+              </div>
+              <RadioCardGroup
+                value={proofreadEngine}
+                onValueChange={(value) => {
+                  const next: ProofreadEngineSetting = value === "electra" ? "electra" : "harper";
+                  if (next === "electra" && !packStatus.ready) {
+                    setPackError("Download the neural pack below to enable ELECTRA-Small.");
+                    return;
+                  }
+                  setPackError(null);
+                  setProofreadEngine(next);
+                }}
+                options={[
+                  {
+                    value: "electra",
+                    label: packStatus.ready
+                      ? "Neural (ELECTRA-Small)"
+                      : "Neural (ELECTRA-Small — download required)",
+                    description:
+                      "Lower RAM (~125 MB active), 2.9× faster startup, higher accuracy (53–55 F0.5), single-word fixes. Downloaded on demand.",
+                  },
+                  {
+                    value: "harper",
+                    label: "Harper (Rule-based)",
+                    description:
+                      "Bundled offline (~200 MB active). Supports multi-word rule-based grammar suggestions without downloading a model.",
+                  },
+                ]}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1">
+                <span className="text-[11px] text-muted-foreground">
+                  {isDownloading
+                    ? `${STAGE_LABEL[downloadProgress.stage]} (${downloadProgress.percent}%)`
+                    : packStatus.ready
+                      ? `Neural pack ready (${formatMB(packStatus.totalBytes)} cached locally)`
+                      : "Neural pack not downloaded (~20 MB download)"}
+                </span>
+                <div className="flex items-center gap-2">
+                  {packStatus.ready ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isDownloading}
+                      onClick={() => void handleDelete()}
+                    >
+                      Remove pack
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      disabled={isDownloading}
+                      onClick={() => void handleDownload()}
+                    >
+                      {isDownloading ? `${downloadProgress.percent}%` : "Download & Enable"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {isDownloading && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted px-0">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-200"
+                    style={{ width: `${Math.max(2, downloadProgress.percent)}%` }}
+                  />
+                </div>
+              )}
+
+              {packError && (
+                <p className="px-1 text-[11px] text-destructive" role="alert">
+                  {packError}
+                </p>
+              )}
+            </div>
           </div>
         </div>
 

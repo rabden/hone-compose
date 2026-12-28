@@ -201,26 +201,55 @@ test("service-worker proofreading handlers validate input, await state and repor
   const stored: Record<string, string[]> = {};
   const local = stubChrome(t, stored);
   t.mock.method(console, "error", () => {});
-  t.mock.method(LocalLinter.prototype, "setup", async () => {});
-  t.mock.method(LocalLinter.prototype, "importWords", async () => {});
-  t.mock.method(LocalLinter.prototype, "dispose", async () => {});
   let failLint = false;
-  const lintMock = t.mock.method(LocalLinter.prototype, "lint", async () => {
-    if (failLint) throw new Error("Lint failed");
-    return [];
-  });
-  type Handler = (message: Record<string, unknown>, sender: { id: string }, reply: (response: unknown) => void) => boolean;
+  let offscreenOpen = false;
+  let createCalls = 0;
+  let closeCalls = 0;
+  let lintCalls = 0;
+  let syncCalls = 0;
+  type Handler = (message: Record<string, unknown>, sender: { id: string; url?: string }, reply: (response: unknown) => void) => boolean;
   let handler: Handler;
   Object.assign(chrome.runtime, {
     id: "test-extension",
+    getURL: (path: string) => (path.endsWith(".wasm") ? wasmUrl : `chrome-extension://test-extension/${path}`),
+    ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" },
+    getContexts: async () => (offscreenOpen ? [{ contextType: "OFFSCREEN_DOCUMENT" }] : []),
+    sendMessage(message: Record<string, unknown>, reply: (response: unknown) => void) {
+      if (message.target !== "offscreen") {
+        reply({ success: true });
+        return;
+      }
+      if (message.type === "OFFSCREEN_LINT") {
+        lintCalls++;
+        reply(failLint ? { success: false, error: "Lint failed" } : { success: true, issues: [] });
+        return;
+      }
+      if (message.type === "OFFSCREEN_SYNC_STATE") {
+        syncCalls++;
+        reply({ success: true });
+        return;
+      }
+      if (message.type === "OFFSCREEN_WARMUP") {
+        reply({ success: true });
+        return;
+      }
+      reply({ success: false, error: "Unexpected offscreen message" });
+    },
     onInstalled: { addListener() {} },
     onMessage: { addListener(listener: Handler) { handler = listener; } },
   });
-  Object.assign(chrome, { commands: { onCommand: { addListener() {} } } });
+  Object.assign(chrome, {
+    commands: { onCommand: { addListener() {} } },
+    offscreen: {
+      Reason: { WORKERS: "WORKERS" },
+      createDocument: async () => { createCalls++; offscreenOpen = true; },
+      closeDocument: async () => { closeCalls++; offscreenOpen = false; },
+    },
+  });
   await import(`../src/background/service-worker.ts?test=${moduleId++}`);
-  const request = (message: Record<string, unknown>) => {
+  const request = (message: Record<string, unknown>, sender: { id: string; url?: string } = { id: "test-extension" }) => {
     const response = Promise.withResolvers<{ success: boolean; error?: string; issues?: unknown[] }>();
-    const asynchronous = handler(message, { id: "test-extension" }, response.resolve);
+    const asynchronous = handler(message, sender, response.resolve);
     return { asynchronous, response: response.promise };
   };
   for (const text of [undefined, null, 42, {}, "x".repeat(8001), "\u{1f600}".repeat(4001)]) {
@@ -228,12 +257,30 @@ test("service-worker proofreading handlers validate input, await state and repor
     assert.equal(result.asynchronous, false);
     assert.equal((await result.response).success, false);
   }
-  assert.equal(lintMock.mock.callCount(), 0);
+  assert.equal(lintCalls, 0);
+  assert.equal(createCalls, 0);
+
+  // Non-English text must return [] without creating the offscreen document.
+  const origDetect = chrome.i18n.detectLanguage;
+  t.mock.method(chrome.i18n, "detectLanguage", (_text: string, cb: (r: object) => void) =>
+    cb({ isReliable: true, languages: [{ language: "fr", percentage: 99 }] }));
+  assert.deepEqual(await request({ type: "LINT_TEXT", text: "Bonjour tout le monde" }).response, { success: true, issues: [] });
+  assert.equal(createCalls, 0);
+  t.mock.method(chrome.i18n, "detectLanguage", origDetect);
+
+  // Persisting state before the worker exists must not spin up offscreen/WASM.
+  assert.deepEqual(await request({ type: "PROOFREAD_STATE_ADDED", word: "Seed" }).response, { success: true });
+  assert.equal(createCalls, 0);
+  assert.equal(syncCalls, 0);
+
   for (const text of ["x".repeat(8000), "\u{1f600}".repeat(4000)]) {
     const result = request({ type: "LINT_TEXT", text });
     assert.equal(result.asynchronous, true);
     assert.deepEqual(await result.response, { success: true, issues: [] });
   }
+  assert.equal(createCalls, 1);
+  assert.equal(lintCalls, 2);
+
   for (const state of [{}, { word: 3 }, { word: " " }, { hash: null }, { hash: "" }]) {
     const result = request({ type: "PROOFREAD_STATE_ADDED", ...state });
     assert.equal(result.asynchronous, false);
@@ -255,12 +302,21 @@ test("service-worker proofreading handlers validate input, await state and repor
   assert.equal(replied, false);
   writeGate.resolve();
   assert.deepEqual(await persisted, { success: true });
-  assert.deepEqual(stored.proofreadWords, ["Hone"]);
+  assert.deepEqual(stored.proofreadWords, ["Seed", "Hone"]);
+  assert.equal(syncCalls, 1);
   failWrite = true;
   assert.deepEqual(await request({ type: "PROOFREAD_STATE_ADDED", hash: "123" }).response, { success: false, error: "Storage failed" });
   failLint = true;
   assert.deepEqual(await request({ type: "LINT_TEXT", text: "This is a test." }).response, { success: false, error: "Lint failed" });
   assert.deepEqual(await request({ type: "WARMUP_LINTER" }).response, { success: true });
+
+  // Content scripts cannot close the offscreen document; offscreen idle close
+  // skips closing while recent activity is inside the guard window.
+  assert.equal((await request({ type: "OFFSCREEN_IDLE_CLOSE" }, { id: "test-extension", url: "https://example.com" }).response).success, false);
+  assert.equal((await request({ type: "OFFSCREEN_IDLE_CLOSE" }, { id: "test-extension", url: "chrome-extension://test-extension/offscreen.html" }).response).success, true);
+  assert.equal(closeCalls, 0);
+  // Messages aimed at the offscreen doc must not be handled by the SW.
+  assert.equal(handler({ target: "offscreen", type: "OFFSCREEN_LINT" }, { id: "test-extension" }, () => {}), false);
 });
 
 test("installed Harper spans and the background pipeline both use UTF-16, including astral and ZWJ prefixes", async (t) => {

@@ -19,13 +19,15 @@ export default defineConfig(() => {
       build: {
         emptyOutDir: false,
         outDir: 'dist',
-        lib: {
-          entry: resolve(__dirname, 'src/content/main-world-bridge.ts'),
-          name: 'bridge',
-          formats: ['es'] as import('vite').LibraryFormats[],
-          fileName: () => 'main-world-bridge.js',
+        minify: true,
+        rollupOptions: {
+          input: resolve(__dirname, 'src/content/main-world-bridge.ts'),
+          output: {
+            format: 'iife' as const,
+            entryFileNames: 'main-world-bridge.js',
+            codeSplitting: false,
+          },
         },
-        minify: false,
       },
     };
   }
@@ -36,13 +38,15 @@ export default defineConfig(() => {
       build: {
         emptyOutDir: false,
         outDir: 'dist',
-        lib: {
-          entry: resolve(__dirname, 'src/background/service-worker.ts'),
-          name: 'background',
-          formats: ['es'] as import('vite').LibraryFormats[],
-          fileName: () => 'background.js',
+        minify: true,
+        rollupOptions: {
+          input: resolve(__dirname, 'src/background/service-worker.ts'),
+          output: {
+            format: 'es' as const,
+            entryFileNames: 'background.js',
+            codeSplitting: false,
+          },
         },
-        minify: false,
       },
     };
   }
@@ -59,13 +63,17 @@ export default defineConfig(() => {
       build: {
         emptyOutDir: false,
         outDir: 'dist',
-        lib: {
-          entry: resolve(__dirname, 'src/content/index.tsx'),
-          name: 'content',
-          formats: ['es'] as import('vite').LibraryFormats[],
-          fileName: () => 'content.js',
+        minify: true,
+        cssMinify: true,
+        assetsInlineLimit: 100_000,
+        rollupOptions: {
+          input: resolve(__dirname, 'src/content/index.tsx'),
+          output: {
+            format: 'iife' as const,
+            entryFileNames: 'content.js',
+            codeSplitting: false,
+          },
         },
-        minify: false,
       },
     };
   }
@@ -78,14 +86,26 @@ export default defineConfig(() => {
         '@': resolve(__dirname, './src'),
       },
     },
+    worker: {
+      format: 'es' as const,
+      rollupOptions: {
+        output: {
+          entryFileNames: '[name].js',
+          chunkFileNames: 'assets/[name]-[hash].js',
+        },
+      },
+    },
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      minify: true,
+      cssMinify: true,
       rollupOptions: {
         input: {
           popup: resolve(__dirname, 'popup.html'),
           options: resolve(__dirname, 'options.html'),
           onboarding: resolve(__dirname, 'onboarding.html'),
+          offscreen: resolve(__dirname, 'offscreen.html'),
         },
         output: {
           entryFileNames: '[name].js',
@@ -93,7 +113,6 @@ export default defineConfig(() => {
           chunkFileNames: '[name].js',
         },
       },
-      minify: false,
     },
   };
 });

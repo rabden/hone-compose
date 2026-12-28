@@ -29,7 +29,7 @@ import {
   type HoverCardState,
 } from "./live-proofread";
 import { SuggestionCard } from "./suggestion-card";
-import { getSpansClientRects } from "./span-geometry";
+import { clearRangeMirror, getSpansClientRects } from "./span-geometry";
 import { getProviderLabel } from "../providers";
 
 interface Toast {
@@ -52,8 +52,12 @@ type CardApplyTarget = InferredSelection & {
 
 export default function App({
   portalContainer,
+  initialTarget,
+  initialCommand,
 }: {
   portalContainer?: HTMLElement;
+  initialTarget?: Element | null;
+  initialCommand?: string | null;
 }) {
   void portalContainer;
   const [activeContext, setActiveContext] = useState<ActiveContext | null>(
@@ -95,7 +99,8 @@ export default function App({
 
   // New Generalized Card & Settings states
   const [previewInCard, setPreviewInCard] = useState<boolean>(true);
-  const [liveProofread, setLiveProofread] = useState<boolean>(true);
+  // Start null so LiveProofreader is never instantiated before storage confirms it is enabled.
+  const [liveProofread, setLiveProofread] = useState<boolean | null>(null);
   const [cardResultText, setCardResultText] = useState<string>("");
   const [cardDiff, setCardDiff] = useState<DiffToken[] | null>(null);
   const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
@@ -107,6 +112,10 @@ export default function App({
 
   const menuRef = useRef<HTMLDivElement>(null);
   const registryRef = useRef<ActionRegistry | null>(null);
+  const actionsLoadedRef = useRef(false);
+  const actionsLoadingRef = useRef<Promise<void> | null>(null);
+  const hasAdoptedInitialRef = useRef(false);
+  const hasHandledInitialCommandRef = useRef(false);
   const focusedActionIdxRef = useRef(0);
   const suppressKeysUntilRef = useRef(0);
   const dotRef = useRef<HTMLButtonElement>(null);
@@ -174,26 +183,24 @@ export default function App({
     anchorRectRef.current = anchorRect;
   }, [anchorRect]);
 
-  // ── Load all actions from registry ──
-  useEffect(() => {
-    const load = async () => {
-      const registry = new ActionRegistry();
-      await registry.loadActions();
-      registryRef.current = registry;
-      setActions(registry.getAll());
-    };
-    load();
-
-    const onChange = (changes: {
-      [key: string]: chrome.storage.StorageChange;
-    }) => {
-      if (changes.actionConfigs || changes.customActions) {
-        load();
-      }
-    };
-    chrome.storage.onChanged.addListener(onChange);
-    return () => chrome.storage.onChanged.removeListener(onChange);
+  // ── Lazily load actions from registry when menu or an AI action is used ──
+  const reloadActions = useCallback(async () => {
+    const registry = registryRef.current ?? new ActionRegistry();
+    registryRef.current = registry;
+    await registry.loadActions();
+    actionsLoadedRef.current = true;
+    setActions(registry.getAll());
   }, []);
+
+  const ensureActionsLoaded = useCallback(() => {
+    if (actionsLoadedRef.current) return Promise.resolve();
+    if (actionsLoadingRef.current) return actionsLoadingRef.current;
+    const promise = reloadActions().finally(() => {
+      actionsLoadingRef.current = null;
+    });
+    actionsLoadingRef.current = promise;
+    return promise;
+  }, [reloadActions]);
 
   const showToast = useCallback(
     (message: string, type: "success" | "error") => {
@@ -260,7 +267,7 @@ export default function App({
   // strips rendered below, and dwelling on an issue opens a suggestion card.
   useEffect(() => {
     const adapter = activeContext?.adapter ?? null;
-    if (!liveProofread || !adapter || activeContext?.type !== "input") {
+    if (liveProofread !== true || !adapter || activeContext?.type !== "input") {
       // stop() clears published state through the controller's own callbacks.
       proofreaderRef.current?.stop();
       proofreaderRef.current = null;
@@ -404,13 +411,19 @@ export default function App({
 
         setHideDot(!!res.hideDot);
         setPreviewInCard(res.previewInCard !== undefined ? !!res.previewInCard : true);
-        setLiveProofread(res.liveProofread !== undefined ? !!res.liveProofread : true);
+        setLiveProofread(res.liveProofread !== false);
     };
     loadConfig();
 
     const onChange = (changes: {
       [key: string]: chrome.storage.StorageChange;
     }) => {
+      if (
+        actionsLoadedRef.current &&
+        (changes.actionConfigs || changes.customActions)
+      ) {
+        void reloadActions();
+      }
       if (
         changes.shortcutKey ||
         changes.shortcutCtrl ||
@@ -432,7 +445,7 @@ export default function App({
     };
     chrome.storage.onChanged.addListener(onChange);
     return () => chrome.storage.onChanged.removeListener(onChange);
-  }, []);
+  }, [reloadActions]);
 
   // ── AI response processor ──
   const processAIResponse = useCallback(
@@ -690,6 +703,7 @@ export default function App({
 
   const triggerAIAction = useCallback(
     (action: string, overrideInference?: InferredSelection, extraParams?: Record<string, string>) => {
+      void ensureActionsLoaded();
       if (action === "tone_reading_level" && !extraParams?.grade_level) {
         setPendingActionOverride({ actionId: action, override: overrideInference });
         return;
@@ -709,7 +723,7 @@ export default function App({
       }
       executeAIAction(action, overrideInference, extraParams);
     },
-    [executeAIAction, setPendingActionOverride],
+    [ensureActionsLoaded, executeAIAction, setPendingActionOverride],
   );
 
   const confirmAbortAndRun = useCallback(() => {
@@ -760,6 +774,7 @@ export default function App({
   // ── Unified entry point: resolve context and open the assistant ──
   const openAssistant = useCallback(
     (immediateAction?: string) => {
+      void ensureActionsLoaded();
       const ctx = resolveActiveContext();
       if (!ctx) {
         showToast("Focus an editable field or select text first", "error");
@@ -774,8 +789,14 @@ export default function App({
         triggerAIAction(immediateAction);
       }
     },
-    [showToast, triggerAIAction, applyContext],
+    [ensureActionsLoaded, showToast, triggerAIAction, applyContext],
   );
+
+  useEffect(() => {
+    if (!initialCommand || hasHandledInitialCommandRef.current) return;
+    hasHandledInitialCommandRef.current = true;
+    openAssistant(initialCommand === "toggle_menu" ? undefined : initialCommand);
+  }, [initialCommand, openAssistant]);
 
   const getInferenceOverride = useCallback((): InferredSelection | undefined => {
     if (!inferenceOptions || !selectedInferenceLevel) return undefined;
@@ -941,16 +962,26 @@ export default function App({
         anchorRectRef.current = null;
         setAnchorRect(null);
         setIsMenuOpen(false);
+        clearRangeMirror();
       }, 120);
     };
 
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("focusout", onFocusOut, true);
 
-    // A field that already has focus when Hone loads (autofocused composer, a modal
-    // opened before document_end, restored focus) never fires focusin. Adopt it.
+    // Adopt the element that triggered lazy mount (or an already-focused field
+    // when Hone loaded) so the first click/focus activates immediately.
     if (!activeContextRef.current) {
-      const active = resolveDeepActiveElement();
+      let active: Element | null = null;
+      if (!hasAdoptedInitialRef.current) {
+        hasAdoptedInitialRef.current = true;
+        if (initialTarget && initialTarget.isConnected) {
+          active = initialTarget;
+        }
+      }
+      if (!active) {
+        active = resolveDeepActiveElement();
+      }
       if (active && isEditableElement(active)) {
         onFocusIn({ composedPath: () => [active], target: active } as unknown as FocusEvent);
       }
@@ -961,7 +992,7 @@ export default function App({
       window.removeEventListener("focusin", onFocusIn, true);
       window.removeEventListener("focusout", onFocusOut, true);
     };
-  }, [isCardOnly, applyContext]);
+  }, [isCardOnly, applyContext, initialTarget]);
 
   // ── Throttled rect updater ──
   const updateRect = useCallback(() => {
@@ -1045,12 +1076,20 @@ export default function App({
     return () => document.removeEventListener("mousedown", handleClick, true);
   }, [isMenuOpen, isCardOnly]);
 
-  // ── MutationObserver: detect removed active element ──
+  // ── MutationObserver: detect removed active element (only while focused) ──
+  const activeAdapter = activeContext?.adapter ?? null;
   useEffect(() => {
+    if (!activeAdapter) {
+      clearRangeMirror();
+      return;
+    }
+
+    const el = activeAdapter.getElement();
+    let checkRaf = 0;
     const observer = new MutationObserver(() => {
-      const ctx = activeContextRef.current;
-      if (ctx?.adapter) {
-        const el = ctx.adapter.getElement();
+      if (checkRaf) return;
+      checkRaf = requestAnimationFrame(() => {
+        checkRaf = 0;
         // isConnected, not document.contains: an editor inside a shadow root (X chat)
         // is connected but never "contained" by the document.
         if (!el.isConnected) {
@@ -1059,8 +1098,9 @@ export default function App({
           anchorRectRef.current = null;
           setAnchorRect(null);
           setIsMenuOpen(false);
+          clearRangeMirror();
         }
-      }
+      });
     });
 
     observer.observe(document.documentElement, {
@@ -1068,8 +1108,11 @@ export default function App({
       subtree: true,
     });
 
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      if (checkRaf) cancelAnimationFrame(checkRaf);
+      observer.disconnect();
+    };
+  }, [activeAdapter]);
 
   // ── Menu keyboard-nav indices (primary → custom → tone → length) ──
   const primaryActions = useMemo(() => actions.filter((a) => a.category === "primary"), [actions]);
@@ -1411,6 +1454,7 @@ export default function App({
     (e: ReactMouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      void ensureActionsLoaded();
       saveEditorFocus();
       if (!isMenuOpen) {
         const ctx = resolveActiveContext();
@@ -1418,7 +1462,7 @@ export default function App({
       }
       setIsMenuOpen((prev) => !prev);
     },
-    [saveEditorFocus, isMenuOpen, applyContext],
+    [ensureActionsLoaded, saveEditorFocus, isMenuOpen, applyContext],
   );
 
   // ── Render ──
@@ -1470,7 +1514,7 @@ export default function App({
 
       {/* Live proofreading: wavy underlines on native fields (contenteditable
           underlines come from the CSS Custom Highlight API in the controller) */}
-      {liveProofread &&
+      {liveProofread === true &&
         proofreadElement &&
         (proofreadElement instanceof HTMLInputElement ||
           proofreadElement instanceof HTMLTextAreaElement) &&

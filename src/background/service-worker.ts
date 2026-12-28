@@ -1,15 +1,13 @@
-import { generateText } from 'ai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createGoogle } from '@ai-sdk/google';
-import { createGroq } from '@ai-sdk/groq';
-import { createOpenRouter } from '@openrouter/ai-sdk-provider';
-import { createDeepSeek } from '@ai-sdk/deepseek';
 import { ALL_PROVIDER_IDS, ALL_STORAGE_KEYS, getProviderLabel, isProviderConfigured } from '../providers';
 import type { ProviderId } from '../providers';
 import { ActionRegistry } from '../content/actions';
 import type { PromptPayload } from '../content/actions';
-import { lintForIssues, getLinter, syncProofreadState } from './grammar-worker';
+import {
+  lintForIssues,
+  warmupLinter,
+  syncProofreadState,
+  handleOffscreenIdleClose,
+} from './offscreen-client';
 
 import { addHistoryEntry, saveActionConfig } from '../content/storage';
 import type { CustomAction } from '../content/storage';
@@ -67,23 +65,26 @@ function buildSystemPrompt(payload: PromptPayload): { system?: string; user: str
 
 let activeAIAbort: AbortController | null = null;
 
-function mergeAbortSignals(timeoutMs: number, external?: AbortSignal): AbortSignal {
+function createTimeoutSignal(
+  timeoutMs: number,
+  external?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  if (external?.aborted) {
+    controller.abort();
+    return { signal: controller.signal, cleanup: () => {} };
+  }
 
   const abort = () => controller.abort();
-  external?.addEventListener('abort', abort);
+  const timeoutId = setTimeout(abort, timeoutMs);
+  external?.addEventListener('abort', abort, { once: true });
 
-  controller.signal.addEventListener(
-    'abort',
-    () => {
-      clearTimeout(timeoutId);
-      external?.removeEventListener('abort', abort);
-    },
-    { once: true },
-  );
-
-  return controller.signal;
+  const cleanup = () => {
+    clearTimeout(timeoutId);
+    external?.removeEventListener('abort', abort);
+  };
+  controller.signal.addEventListener('abort', cleanup, { once: true });
+  return { signal: controller.signal, cleanup };
 }
 
 async function fetchWithTimeout(
@@ -92,8 +93,92 @@ async function fetchWithTimeout(
   timeoutMs = 12000,
   externalSignal?: AbortSignal,
 ): Promise<Response> {
-  const signal = mergeAbortSignals(timeoutMs, externalSignal);
-  return fetch(url, { ...options, signal });
+  const { signal, cleanup } = createTimeoutSignal(timeoutMs, externalSignal);
+  try {
+    return await fetch(url, { ...options, signal });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
+function stripTrailingSlashes(url: string): string {
+  return url.replace(/\/+$/, '');
+}
+
+async function readJsonOrThrow(res: Response, providerLabel: string): Promise<Record<string, unknown>> {
+  const raw = await res.text();
+  let data: Record<string, unknown> | null = null;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const errField = data?.error;
+    const nestedMsg =
+      errField && typeof errField === 'object'
+        ? (errField as Record<string, unknown>).message
+        : typeof errField === 'string'
+          ? errField
+          : undefined;
+    const msg =
+      (typeof nestedMsg === 'string' && nestedMsg) ||
+      (typeof data?.message === 'string' && data.message) ||
+      (raw && raw.slice(0, 200)) ||
+      res.statusText ||
+      `HTTP ${res.status}`;
+    throw new Error(`${providerLabel} API error (${res.status}): ${msg}`);
+  }
+  return data ?? {};
+}
+
+function extractTextContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (!part || typeof part !== 'object') return '';
+        const p = part as Record<string, unknown>;
+        return p.type === 'text' && typeof p.text === 'string' ? p.text : '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+async function postChatCompletion(
+  url: string,
+  apiKey: string,
+  modelId: string,
+  prompt: string,
+  system: string | undefined,
+  label: string,
+  signal: AbortSignal,
+): Promise<{ text: string; model: string }> {
+  const messages: Array<{ role: string; content: string }> = [];
+  if (system) messages.push({ role: 'system', content: system });
+  messages.push({ role: 'user', content: prompt });
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({ model: modelId, messages, temperature: 0.7 }),
+    signal,
+  });
+  const data = await readJsonOrThrow(res, label);
+  const choices = Array.isArray(data.choices) ? data.choices : [];
+  const first = choices[0] as Record<string, unknown> | undefined;
+  const message = first?.message as Record<string, unknown> | undefined;
+  const text = extractTextContent(message?.content).trim();
+  if (!text) throw new Error(`Empty response received from ${label}.`);
+  return { text, model: modelId };
 }
 
 async function runProviderModel(
@@ -103,86 +188,123 @@ async function runProviderModel(
   system: string | undefined,
   signal?: AbortSignal,
 ): Promise<{ text: string; model: string }> {
-  const abortSignal = mergeAbortSignals(20000, signal);
+  const { signal: abortSignal, cleanup } = createTimeoutSignal(20000, signal);
 
-  switch (providerId) {
-    case 'openai_compatible': {
-      const apiKey = settings.openaiCompatibleKey;
-      const modelId = settings.openaiCompatibleModel || 'gpt-5-mini';
-      const baseURL = settings.openaiCompatibleBaseUrl || 'https://api.openai.com/v1';
-      if (!apiKey) throw new Error('OpenAI Compatible API Key is missing.');
-      const provider = createOpenAICompatible({ name: 'openai-compatible', apiKey, baseURL });
-      const { text } = await generateText({
-        model: provider.chatModel(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-      });
-      if (!text.trim()) throw new Error('Empty response received from OpenAI Compatible.');
-      return { text: text.trim(), model: modelId };
+  try {
+    switch (providerId) {
+      case 'openai_compatible': {
+        const apiKey = settings.openaiCompatibleKey;
+        const modelId = settings.openaiCompatibleModel || 'gpt-5-mini';
+        const baseURL = stripTrailingSlashes(settings.openaiCompatibleBaseUrl || 'https://api.openai.com/v1');
+        if (!apiKey) throw new Error('OpenAI Compatible API Key is missing.');
+        return await postChatCompletion(
+          `${baseURL}/chat/completions`, apiKey, modelId, prompt, system, 'OpenAI Compatible', abortSignal,
+        );
+      }
+      case 'anthropic_shape': {
+        const apiKey = settings.anthropicShapeKey;
+        const modelId = settings.anthropicShapeModel || 'claude-sonnet-4-6';
+        if (!apiKey) throw new Error('Anthropic Shape API Key is missing.');
+        let baseURL = stripTrailingSlashes(settings.anthropicShapeBaseUrl || 'https://api.anthropic.com/v1');
+        if (baseURL === 'https://api.anthropic.com') baseURL = 'https://api.anthropic.com/v1';
+        const body: Record<string, unknown> = {
+          model: modelId,
+          max_tokens: 4096,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.7,
+        };
+        if (system) body.system = system;
+        const res = await fetch(`${baseURL}/messages`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify(body),
+          signal: abortSignal,
+        });
+        const data = await readJsonOrThrow(res, 'Anthropic Shape');
+        const text = extractTextContent(data.content).trim();
+        if (!text) throw new Error('Empty response received from Anthropic Shape.');
+        return { text, model: modelId };
+      }
+      case 'google_ai_studio': {
+        const apiKey = settings.googleAiStudioKey;
+        const modelId = settings.googleAiStudioModel || 'gemma-4-26b-a4b-it';
+        if (!apiKey) throw new Error('Google AI Studio API Key is missing.');
+        const modelPath = modelId.includes('/') ? modelId : `models/${modelId}`;
+        // Gemma endpoints reject systemInstruction; mirror @ai-sdk/google by folding system into the user prompt.
+        const isGemma = modelPath.toLowerCase().startsWith('models/gemma-');
+        const userText = isGemma && system ? `${system}\n\n${prompt}` : prompt;
+        const body: Record<string, unknown> = {
+          contents: [{ role: 'user', parts: [{ text: userText }] }],
+          generationConfig: {
+            temperature: 0.7,
+            thinkingConfig: { thinkingLevel: 'minimal' },
+          },
+        };
+        if (!isGemma && system) {
+          body.systemInstruction = { parts: [{ text: system }] };
+        }
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/${modelPath}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(body),
+            signal: abortSignal,
+          },
+        );
+        const data = await readJsonOrThrow(res, 'Google AI Studio');
+        const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+        const first = candidates[0] as Record<string, unknown> | undefined;
+        const content = first?.content as Record<string, unknown> | undefined;
+        const parts = Array.isArray(content?.parts) ? content.parts : [];
+        const text = parts
+          .map((part) => {
+            if (!part || typeof part !== 'object') return '';
+            const p = part as Record<string, unknown>;
+            if (p.thought === true) return '';
+            return typeof p.text === 'string' ? p.text : '';
+          })
+          .join('')
+          .trim();
+        if (!text) throw new Error('Empty response received from Google AI Studio.');
+        return { text, model: modelId };
+      }
+      case 'groq': {
+        const apiKey = settings.groqKey;
+        const modelId = settings.groqModel || 'groq/compound-mini';
+        if (!apiKey) throw new Error('Groq API Key is missing.');
+        return await postChatCompletion(
+          'https://api.groq.com/openai/v1/chat/completions', apiKey, modelId, prompt, system, 'Groq', abortSignal,
+        );
+      }
+      case 'deepseek': {
+        const apiKey = settings.deepseekKey;
+        const modelId = settings.deepseekModel || 'deepseek-chat';
+        if (!apiKey) throw new Error('DeepSeek API Key is missing.');
+        return await postChatCompletion(
+          'https://api.deepseek.com/chat/completions', apiKey, modelId, prompt, system, 'DeepSeek', abortSignal,
+        );
+      }
+      case 'openrouter': {
+        const apiKey = settings.openrouterKey;
+        const modelId = settings.openrouterModel || 'anthropic/claude-sonnet-4-6';
+        if (!apiKey) throw new Error('OpenRouter API Key is missing.');
+        return await postChatCompletion(
+          'https://openrouter.ai/api/v1/chat/completions', apiKey, modelId, prompt, system, 'OpenRouter', abortSignal,
+        );
+      }
+      default:
+        throw new Error(`Unknown provider: ${providerId}`);
     }
-    case 'anthropic_shape': {
-      const apiKey = settings.anthropicShapeKey;
-      const modelId = settings.anthropicShapeModel || 'claude-sonnet-4-6';
-      if (!apiKey) throw new Error('Anthropic Shape API Key is missing.');
-      const baseURL = settings.anthropicShapeBaseUrl || undefined;
-      const provider = createAnthropic({ apiKey, ...(baseURL ? { baseURL } : {}) });
-      const { text } = await generateText({
-        model: provider(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-      });
-      if (!text.trim()) throw new Error('Empty response received from Anthropic Shape.');
-      return { text: text.trim(), model: modelId };
-    }
-    case 'google_ai_studio': {
-      const apiKey = settings.googleAiStudioKey;
-      const modelId = settings.googleAiStudioModel || 'gemma-4-26b-a4b-it';
-      if (!apiKey) throw new Error('Google AI Studio API Key is missing.');
-      const provider = createGoogle({ apiKey });
-      const { text } = await generateText({
-        model: provider(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-        providerOptions: { google: { thinkingConfig: { thinkingLevel: 'minimal' } } },
-      });
-      if (!text.trim()) throw new Error('Empty response received from Google AI Studio.');
-      return { text: text.trim(), model: modelId };
-    }
-    case 'groq': {
-      const apiKey = settings.groqKey;
-      const modelId = settings.groqModel || 'groq/compound-mini';
-      if (!apiKey) throw new Error('Groq API Key is missing.');
-      const provider = createGroq({ apiKey });
-      const { text } = await generateText({
-        model: provider(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-      });
-      if (!text.trim()) throw new Error('Empty response received from Groq.');
-      return { text: text.trim(), model: modelId };
-    }
-    case 'deepseek': {
-      const apiKey = settings.deepseekKey;
-      const modelId = settings.deepseekModel || 'deepseek-chat';
-      if (!apiKey) throw new Error('DeepSeek API Key is missing.');
-      const provider = createDeepSeek({ apiKey });
-      const { text } = await generateText({
-        model: provider(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-      });
-      if (!text.trim()) throw new Error('Empty response received from DeepSeek.');
-      return { text: text.trim(), model: modelId };
-    }
-    case 'openrouter': {
-      const apiKey = settings.openrouterKey;
-      const modelId = settings.openrouterModel || 'anthropic/claude-sonnet-4-6';
-      if (!apiKey) throw new Error('OpenRouter API Key is missing.');
-      const provider = createOpenRouter({ apiKey });
-      const { text } = await generateText({
-        model: provider.chat(modelId),
-        system, prompt, temperature: 0.7, abortSignal,
-      });
-      if (!text.trim()) throw new Error('Empty response received from OpenRouter.');
-      return { text: text.trim(), model: modelId };
-    }
-    default:
-      throw new Error(`Unknown provider: ${providerId}`);
+  } finally {
+    cleanup();
   }
 }
 
@@ -519,6 +641,14 @@ chrome.commands.onCommand.addListener((command: string) => {
 chrome.runtime.onMessage.addListener((message: Record<string, unknown>, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
   // Gate all handling: only accept messages from our own extension.
   if (!isTrustedSender(sender)) return false;
+  // Never intercept messages directed to the offscreen document.
+  if (message.target === 'offscreen') return false;
+
+  if (message.type === 'OFFSCREEN_IDLE_CLOSE') {
+    if (!isExtensionPageSender(sender)) return respondUnauthorized(sendResponse);
+    handleOffscreenIdleClose().then(() => sendResponse({ success: true }));
+    return true;
+  }
 
   if (message.type === 'ABORT_PROCESS_TEXT') {
     activeAIAbort?.abort();
@@ -599,7 +729,7 @@ chrome.runtime.onMessage.addListener((message: Record<string, unknown>, sender: 
   }
 
   if (message.type === 'WARMUP_LINTER') {
-    getLinter()
+    warmupLinter()
       .then(() => sendResponse({ success: true }))
       .catch((err) => {
         // Warmup is best-effort; the next real check re-initializes the linter.

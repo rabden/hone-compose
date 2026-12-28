@@ -1,12 +1,60 @@
 import { createRoot } from 'react-dom/client';
 import App from './app';
 import cssText from './content.css?inline';
-import { getLinter } from './grammar-worker';
+import { isEditableElement, resolveDeepActiveElement } from './adapters';
 import { keepInTopLayer } from './top-layer';
 
-function mount() {
-  const EXISTING_ID = 'ai-assistant-root-container';
-  if (document.getElementById(EXISTING_ID)) return;
+const EXISTING_ID = 'ai-assistant-root-container';
+
+interface MountOptions {
+  initialTarget?: Element | null;
+  initialCommand?: string | null;
+}
+
+let mounted = false;
+let pendingMount: MountOptions | null = null;
+let waitingForBody = false;
+
+function detachBootstrapListeners() {
+  window.removeEventListener('focusin', handleFocusIn, true);
+  window.removeEventListener('keydown', handleKeyDown, true);
+  chrome.runtime.onMessage.removeListener(handleCommand);
+  if (waitingForBody) {
+    document.removeEventListener('DOMContentLoaded', flushPendingMount);
+    waitingForBody = false;
+  }
+}
+
+function flushPendingMount() {
+  waitingForBody = false;
+  if (!pendingMount) return;
+  const opts = pendingMount;
+  pendingMount = null;
+  mount(opts);
+}
+
+function mount(opts: MountOptions = {}) {
+  if (mounted) return;
+  if (document.getElementById(EXISTING_ID)) {
+    mounted = true;
+    detachBootstrapListeners();
+    return;
+  }
+
+  if (!document.body) {
+    pendingMount = {
+      initialTarget: opts.initialTarget ?? pendingMount?.initialTarget,
+      initialCommand: opts.initialCommand ?? pendingMount?.initialCommand,
+    };
+    if (!waitingForBody) {
+      waitingForBody = true;
+      document.addEventListener('DOMContentLoaded', flushPendingMount, { once: true });
+    }
+    return;
+  }
+
+  mounted = true;
+  detachBootstrapListeners();
 
   const container = document.createElement('div');
   container.id = EXISTING_ID;
@@ -45,14 +93,12 @@ function mount() {
     overflow: 'visible',
   });
   reactTarget.className = 'ai-assistant-shadow-root';
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
   const syncColorScheme = () => {
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    reactTarget.classList.toggle('dark', dark);
+    reactTarget.classList.toggle('dark', darkQuery.matches);
   };
   syncColorScheme();
-  window
-    .matchMedia('(prefers-color-scheme: dark)')
-    .addEventListener('change', syncColorScheme);
+  darkQuery.addEventListener('change', syncColorScheme);
   shadowRoot.appendChild(reactTarget);
 
   // Portal container for floating elements (dropdowns, tooltips, etc.)
@@ -62,34 +108,58 @@ function mount() {
   shadowRoot.appendChild(portalContainer);
 
   const root = createRoot(reactTarget);
-  root.render(<App portalContainer={portalContainer} />);
+  root.render(
+    <App
+      portalContainer={portalContainer}
+      initialTarget={opts.initialTarget}
+      initialCommand={opts.initialCommand}
+    />,
+  );
 
   // Modal <dialog>s and popovers live in the top layer, above any z-index.
   keepInTopLayer(container);
 }
 
-// Mount immediately or wait for body if document is still loading
-if (document.body) {
-  mount();
-} else {
-  document.addEventListener('DOMContentLoaded', mount);
+function handleFocusIn(e: FocusEvent) {
+  const target = (e.composedPath?.()[0] ?? e.target) as Element | null;
+  if (!target || target.nodeType !== Node.ELEMENT_NODE) return;
+  if (!isEditableElement(target)) return;
+  mount({ initialTarget: target });
 }
 
-// ── Proactive WASM warmup: compile Harper on first text field interaction ──
-let warmedUp = false;
-function handleFirstInteraction() {
-  if (warmedUp) return;
-  const target = document.activeElement;
+function handleKeyDown(e: KeyboardEvent) {
+  // Default dropdown shortcut fallback (Alt+Shift+D) before the app is mounted.
   if (
-    target &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      (target as HTMLElement).isContentEditable)
+    e.altKey &&
+    e.shiftKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    e.key?.toLowerCase() === 'd'
   ) {
-    warmedUp = true;
-    document.removeEventListener("focusin", handleFirstInteraction, true);
-    getLinter().catch(() => {});
+    e.preventDefault();
+    mount({ initialCommand: 'toggle_menu' });
   }
 }
 
-document.addEventListener("focusin", handleFirstInteraction, true);
+function handleCommand(
+  message: Record<string, unknown>,
+  _sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void,
+) {
+  if (message?.type === 'COMMAND_TRIGGERED' && typeof message.action === 'string') {
+    mount({ initialCommand: message.action });
+    sendResponse({ success: true });
+  }
+}
+
+// Lightweight lazy bootstrap: do not inject Shadow DOM, styles, React, or
+// observers until the user focuses a real non-sensitive editable field or
+// triggers Hone via shortcut/command. Harper WASM loads only on typing.
+const initialActive = resolveDeepActiveElement();
+if (initialActive && isEditableElement(initialActive)) {
+  mount({ initialTarget: initialActive });
+} else {
+  window.addEventListener('focusin', handleFocusIn, { capture: true, passive: true });
+  window.addEventListener('keydown', handleKeyDown, true);
+  chrome.runtime.onMessage.addListener(handleCommand);
+}
