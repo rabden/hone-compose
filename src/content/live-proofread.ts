@@ -7,7 +7,8 @@
  * One controller per focused field; created and torn down by app.tsx.
  */
 
-import type { EditableAdapter } from "./adapters";
+import { toTopViewport, type EditableAdapter } from "./adapters";
+import { addDeepEventListener } from "./frame-events";
 import { getPlainTextMap, offsetFromDomPoint } from "./plain-text-dom";
 import { getSpanClientRects, getSpansClientRects } from "./span-geometry";
 import { lintForIssues, proofreadAddWord, proofreadIgnoreLint, subscribeProofreadState } from "./grammar-worker";
@@ -54,10 +55,10 @@ function supportsCssHighlights(): boolean {
   );
 }
 
-function injectHighlightStyles(): void {
+function injectHighlightStyles(doc: Document = document): void {
   if (!supportsCssHighlights()) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const style = document.createElement("style");
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
     ::highlight(${HIGHLIGHT_SPELL}) {
@@ -71,23 +72,40 @@ function injectHighlightStyles(): void {
       background-color: rgba(37, 99, 235, 0.06);
     }
   `;
-  document.head.appendChild(style);
+  (doc.head ?? doc.documentElement).appendChild(style);
 }
 
-function caretPointAt(x: number, y: number): { node: Node; offset: number } | null {
-  const doc = document as Document & {
+function openShadowRootsIn(root: Document | ShadowRoot): ShadowRoot[] {
+  const out: ShadowRoot[] = [];
+  for (const el of Array.from(root.querySelectorAll("*"))) {
+    const shadow = (el as HTMLElement).shadowRoot;
+    if (!shadow) continue;
+    out.push(shadow, ...openShadowRootsIn(shadow));
+  }
+  return out;
+}
+
+function caretPointAt(x: number, y: number, doc: Document = document): { node: Node; offset: number } | null {
+  const d = doc as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null;
     caretPositionFromPoint?: (
       x: number,
       y: number,
+      options?: { shadowRoots: ShadowRoot[] },
     ) => { offsetNode: Node; offset: number } | null;
   };
-  if (typeof doc.caretPositionFromPoint === "function") {
-    const pos = doc.caretPositionFromPoint(x, y);
+  if (typeof d.caretPositionFromPoint === "function") {
+    // Without shadowRoots, a point over text inside a shadow root resolves to the
+    // shadow host, so hovering an underline in a shadow-DOM composer (LinkedIn
+    // messaging bubble in #interop-outlet) never found the issue.
+    const shadowRoots = openShadowRootsIn(doc);
+    const pos = shadowRoots.length
+      ? d.caretPositionFromPoint(x, y, { shadowRoots })
+      : d.caretPositionFromPoint(x, y);
     return pos ? { node: pos.offsetNode, offset: pos.offset } : null;
   }
-  if (typeof doc.caretRangeFromPoint === "function") {
-    const range = doc.caretRangeFromPoint(x, y);
+  if (typeof d.caretRangeFromPoint === "function") {
+    const range = d.caretRangeFromPoint(x, y);
     return range ? { node: range.startContainer, offset: range.startOffset } : null;
   }
   return null;
@@ -123,6 +141,7 @@ export class LiveProofreader {
   private closeTimer = 0;
   private cardElement: HTMLElement | null = null;
   private rafId = 0;
+  private removeDeepListeners: (() => void)[] = [];
 
   constructor(opts: {
     adapter: EditableAdapter;
@@ -134,8 +153,8 @@ export class LiveProofreader {
     this.onHoverCard = opts.onHoverCard;
     this.element = opts.adapter.getElement();
     this.isNative =
-      this.element instanceof HTMLInputElement ||
-      this.element instanceof HTMLTextAreaElement;
+      this.element.tagName === "INPUT" ||
+      this.element.tagName === "TEXTAREA";
   }
 
   // ── lifecycle ──────────────────────────────────────────────────────────
@@ -143,7 +162,7 @@ export class LiveProofreader {
   start(): void {
     if (this.running) return;
     this.running = true;
-    injectHighlightStyles();
+    injectHighlightStyles(this.element.ownerDocument);
     this.disableNativeSpellcheck();
     this.scheduler = new ProofreadScheduler(lintForIssues, (text, issues) => {
       if (!this.running) return;
@@ -168,10 +187,12 @@ export class LiveProofreader {
     this.element.addEventListener("pointerout", this.handlePointerOut, true);
     this.element.addEventListener("pointerdown", this.handlePointerDown, true);
     this.element.addEventListener("blur", this.handleBlur, true);
-    window.addEventListener("scroll", this.handleViewportChange, true);
-    window.addEventListener("resize", this.handleViewportChange, true);
-    window.addEventListener("keydown", this.handleKeyDown, true);
-    window.addEventListener("pointermove", this.handleGlobalPointerMove, true);
+    this.removeDeepListeners = [
+      addDeepEventListener("scroll", this.handleViewportChange as EventListener, true),
+      addDeepEventListener("resize", this.handleViewportChange as EventListener, true),
+      addDeepEventListener("keydown", this.handleKeyDown as EventListener, true),
+      addDeepEventListener("pointermove", this.handleGlobalPointerMove as EventListener, true),
+    ];
 
     this.scheduler.update(this.safeGetText() ?? "");
   }
@@ -191,10 +212,8 @@ export class LiveProofreader {
     this.element.removeEventListener("pointerout", this.handlePointerOut, true);
     this.element.removeEventListener("pointerdown", this.handlePointerDown, true);
     this.element.removeEventListener("blur", this.handleBlur, true);
-    window.removeEventListener("scroll", this.handleViewportChange, true);
-    window.removeEventListener("resize", this.handleViewportChange, true);
-    window.removeEventListener("keydown", this.handleKeyDown, true);
-    window.removeEventListener("pointermove", this.handleGlobalPointerMove, true);
+    for (const remove of this.removeDeepListeners) remove();
+    this.removeDeepListeners = [];
 
     this.closeHoverCard();
     this.paintedIssues = [];
@@ -297,8 +316,11 @@ export class LiveProofreader {
     }
 
     try {
-      CSS.highlights.set(HIGHLIGHT_SPELL, new Highlight(...spellRanges));
-      CSS.highlights.set(HIGHLIGHT_GRAMMAR, new Highlight(...grammarRanges));
+      // Highlights are per document: ranges inside a same-origin iframe only paint
+      // when registered on that iframe's own document.
+      const view = (this.element.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+      view.CSS.highlights.set(HIGHLIGHT_SPELL, new view.Highlight(...spellRanges));
+      view.CSS.highlights.set(HIGHLIGHT_GRAMMAR, new view.Highlight(...grammarRanges));
     } catch {
       // Out-of-document ranges or partial support — drop the highlights.
       this.clearHighlights();
@@ -308,8 +330,9 @@ export class LiveProofreader {
   private clearHighlights(): void {
     if (!supportsCssHighlights()) return;
     try {
-      CSS.highlights.delete(HIGHLIGHT_SPELL);
-      CSS.highlights.delete(HIGHLIGHT_GRAMMAR);
+      const view = (this.element.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+      view.CSS.highlights.delete(HIGHLIGHT_SPELL);
+      view.CSS.highlights.delete(HIGHLIGHT_GRAMMAR);
     } catch {
       /* ignore */
     }
@@ -318,7 +341,7 @@ export class LiveProofreader {
   private buildDomRange(start: number, end: number, map: ReturnType<typeof getPlainTextMap>): Range | null {
     try {
       const { from, to } = map.rangePoints(start, end);
-      const range = document.createRange();
+      const range = this.element.ownerDocument.createRange();
       range.setStart(from.node, from.offset);
       range.setEnd(to.node, to.offset);
       return range;
@@ -389,7 +412,13 @@ export class LiveProofreader {
    */
   private handleGlobalPointerMove = (e: PointerEvent): void => {
     if (!this.cardIssue) return;
-    if (this.isPointOverCard(e.clientX, e.clientY)) {
+    // Pointer events from a child frame carry frame-local coordinates; the card
+    // is positioned in the top viewport.
+    const p = toTopViewport(
+      (e.view?.frameElement as Element | null) ?? document.documentElement,
+      new DOMRect(e.clientX, e.clientY, 0, 0),
+    );
+    if (this.isPointOverCard(p.left, p.top)) {
       this.cardPointerEntered();
       return;
     }
@@ -530,7 +559,7 @@ export class LiveProofreader {
       return null;
     }
 
-    const point = caretPointAt(x, y);
+    const point = caretPointAt(x, y, this.element.ownerDocument);
     if (!point) return null;
     if (!this.element.contains(point.node)) return null;
     let offset = 0;

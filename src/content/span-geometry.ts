@@ -3,7 +3,7 @@
  */
 
 import { getPlainTextMap } from "./plain-text-dom";
-import type { EditableAdapter } from "./adapters";
+import { toTopViewport, type EditableAdapter } from "./adapters";
 
 let rangeMirror: HTMLDivElement | null = null;
 
@@ -24,7 +24,7 @@ function applyNativeMirrorStyles(
   cs: CSSStyleDeclaration,
   elRect: DOMRect,
 ) {
-  const isTextarea = el instanceof HTMLTextAreaElement;
+  const isTextarea = el.tagName === "TEXTAREA";
   mirror.style.font = cs.font;
   mirror.style.fontFamily = cs.fontFamily;
   mirror.style.fontSize = cs.fontSize;
@@ -55,14 +55,14 @@ export function getSpansClientRects(
 ): DOMRect[][] {
   if (!spans.length) return [];
   const el = adapter.getElement();
-  const native = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+  const native = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
   let map: ReturnType<typeof getPlainTextMap>;
   let clip: DOMRect | undefined;
   if (native) {
     const mirror = getRangeMirror();
     clip = el.getBoundingClientRect();
-    applyNativeMirrorStyles(mirror, el, getComputedStyle(el), clip);
-    mirror.textContent = el.value;
+    applyNativeMirrorStyles(mirror, el as HTMLInputElement | HTMLTextAreaElement, getComputedStyle(el), clip);
+    mirror.textContent = (el as HTMLInputElement | HTMLTextAreaElement).value;
     mirror.scrollTop = el.scrollTop;
     mirror.scrollLeft = el.scrollLeft;
     map = getPlainTextMap(mirror);
@@ -73,14 +73,16 @@ export function getSpansClientRects(
   return spans.map(({ start, end }) => {
     if (end <= start || start < 0 || end > map.text.length) return [];
     const { from, to } = map.rangePoints(start, end);
-    const range = document.createRange();
+    // Ranges must come from the node's own document (same-origin iframes).
+    const range = from.node.ownerDocument!.createRange();
     range.setStart(from.node, from.offset);
     range.setEnd(to.node, to.offset);
     return Array.from(range.getClientRects()).flatMap((rect) => {
       const left = Math.max(rect.left, clip?.left ?? rect.left);
       const right = Math.min(rect.right, clip?.right ?? rect.right);
       if (right <= left || rect.height <= 0 || clip && (rect.bottom > clip.bottom || rect.top < clip.top)) return [];
-      return [new DOMRect(left, rect.top, right - left, rect.height)];
+      // Map iframe-local rects into the top viewport where Hone's overlay lives.
+      return [toTopViewport(el, new DOMRect(left, rect.top, right - left, rect.height))];
     });
   });
 }

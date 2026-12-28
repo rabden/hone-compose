@@ -23,10 +23,10 @@ function supportsCssHighlights(): boolean {
   return typeof CSS !== "undefined" && "highlights" in CSS;
 }
 
-function injectGlobalStyles() {
-  if (document.getElementById(STYLE_ID)) return;
+function injectGlobalStyles(doc: Document = document) {
+  if (doc.getElementById(STYLE_ID)) return;
 
-  const style = document.createElement("style");
+  const style = doc.createElement("style");
   style.id = STYLE_ID;
   style.textContent = `
     ::highlight(${HIGHLIGHT_NAME}) {
@@ -34,22 +34,25 @@ function injectGlobalStyles() {
       color: inherit;
     }
   `;
-  document.head.appendChild(style);
+  (doc.head ?? doc.documentElement).appendChild(style);
 }
+
+let cssVarDoc: Document = document;
 
 function setHighlightCssVar(element: HTMLElement) {
   const { idle } = getAdaptiveHighlightColors(element);
-  document.documentElement.style.setProperty("--hone-hl-bg", idle);
+  cssVarDoc = element.ownerDocument;
+  cssVarDoc.documentElement.style.setProperty("--hone-hl-bg", idle);
 }
 
 function clearHighlightCssVar() {
-  document.documentElement.style.removeProperty("--hone-hl-bg");
+  cssVarDoc.documentElement.style.removeProperty("--hone-hl-bg");
 }
 
 function createRange(root: HTMLElement, start: number, end: number): Range | null {
   try {
     const { from, to } = domRangePoints(root, Math.max(0, start), Math.max(0, end));
-    const range = document.createRange();
+    const range = root.ownerDocument.createRange();
     range.setStart(from.node, from.offset);
     range.setEnd(to.node, to.offset);
     return range;
@@ -68,13 +71,20 @@ function applyCssHighlight(
   const range = createRange(root, start, end);
   if (!range || range.collapsed) return false;
 
-  CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(range));
+  const view = (root.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+  view.CSS.highlights.set(HIGHLIGHT_NAME, new view.Highlight(range));
+  highlightedDoc = root.ownerDocument;
   return true;
 }
+
+let highlightedDoc: Document | null = null;
 
 function clearCssHighlights() {
   if (!supportsCssHighlights()) return;
   CSS.highlights.delete(HIGHLIGHT_NAME);
+  const view = highlightedDoc?.defaultView;
+  if (view && highlightedDoc !== document) view.CSS.highlights.delete(HIGHLIGHT_NAME);
+  highlightedDoc = null;
 }
 
 function tagNativeField(
@@ -159,11 +169,11 @@ export function applyTargetTextHighlight(
   if (e <= s) return;
 
   const el = adapter.getElement();
-  injectGlobalStyles();
+  injectGlobalStyles(el.ownerDocument);
   setHighlightCssVar(el);
 
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    applyNativeSelectionHighlight(el, s, e);
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") {
+    applyNativeSelectionHighlight(el as HTMLInputElement | HTMLTextAreaElement, s, e);
     return;
   }
 

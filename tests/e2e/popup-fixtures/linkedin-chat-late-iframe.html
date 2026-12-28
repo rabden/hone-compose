@@ -1,0 +1,11 @@
+<!doctype html><html><body style="margin:0"><h1>Feed</h1><button id="open">Message</button>
+<script>
+document.getElementById("open").onclick = () => {
+  const f = document.createElement("iframe");
+  f.id = "late";
+  f.setAttribute("data-testid", "interop-iframe");
+  f.src = "/linkedin-chat-frame.html";
+  f.style.cssText = "position:absolute;left:120px;top:60px;width:900px;height:560px;border:1px solid #999";
+  document.body.appendChild(f);
+};
+</script></body></html>
