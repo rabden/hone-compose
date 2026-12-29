@@ -2,14 +2,33 @@ import type { ProofreadIssue } from "./proofread-issues.ts";
 
 const SETTLE_MS = 500;
 const MAX_PARAGRAPH_LENGTH = 8000;
-const CACHE_LIMIT = 128;
+const CACHE_LIMIT = 32;
+const MAX_CACHE_CHARS = 64_000;
 const cache = new Map<string, ProofreadIssue[]>();
+let cacheChars = 0;
 const invalidationListeners = new Set<() => void>();
 let cacheRevision = 0;
+
+function setCachedIssues(text: string, issues: ProofreadIssue[]): void {
+  if (cache.has(text)) {
+    cache.delete(text);
+    cacheChars -= text.length;
+  }
+  if (text.length > MAX_CACHE_CHARS) return;
+  cache.set(text, issues);
+  cacheChars += text.length;
+  while (cache.size > CACHE_LIMIT || cacheChars > MAX_CACHE_CHARS) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    cacheChars -= oldest.length;
+  }
+}
 
 export function invalidateLintCache(): void {
   cacheRevision++;
   cache.clear();
+  cacheChars = 0;
   for (const listener of invalidationListeners) listener();
 }
 
@@ -114,6 +133,34 @@ export class ProofreadScheduler {
     }, delay);
   }
 
+  /** Restore any cached paragraph issues (and rebase uncached spans) without scheduling a lint IPC. */
+  hydrateFromCache(text: string): void {
+    if (this.stopped) return;
+    this.cancelPending();
+    const carried = this.text ? rebaseIssues(this.publishedIssues, this.text, text) : [];
+    this.text = text;
+    this.paragraphs = proofreadParagraphs(text).map((paragraph) => {
+      const cached = cache.get(paragraph.lintText);
+      const lintEnd = paragraph.start + paragraph.lintText.length;
+      const rebased =
+        !cached && carried.length > 0
+          ? carried
+              .filter((issue) => issue.start >= paragraph.start && issue.end <= lintEnd)
+              .map((issue) => ({
+                ...issue,
+                start: issue.start - paragraph.start,
+                end: issue.end - paragraph.start,
+              }))
+          : [];
+      return {
+        ...paragraph,
+        issues: cached,
+        carried: rebased.length > 0 ? rebased : undefined,
+      };
+    });
+    this.emit();
+  }
+
   pause(): void {
     this.paused = true;
     this.cancelPending();
@@ -127,6 +174,9 @@ export class ProofreadScheduler {
   stop(): void {
     this.stopped = true;
     this.cancelPending();
+    this.text = "";
+    this.paragraphs = [];
+    this.publishedIssues = [];
     invalidationListeners.delete(this.refresh);
   }
 
@@ -173,9 +223,7 @@ export class ProofreadScheduler {
         // Invalidated responses must not repopulate either the view or cache.
         if (this.revision !== revision || cacheRevision !== stateRevision || this.stopped) return;
         paragraph.issues = issues;
-        cache.delete(text);
-        cache.set(text, issues);
-        if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+        setCachedIssues(text, issues);
       }
       this.emit();
     } catch {

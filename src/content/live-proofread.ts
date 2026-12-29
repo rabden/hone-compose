@@ -10,7 +10,7 @@
 import { toTopViewport, type EditableAdapter } from "./adapters";
 import { addDeepEventListener } from "./frame-events";
 import { getPlainTextMap, offsetFromDomPoint } from "./plain-text-dom";
-import { getSpanClientRects, getSpansClientRects } from "./span-geometry";
+import { clearRangeMirror, getSpanClientRects, getSpansClientRects } from "./span-geometry";
 import { lintForIssues, proofreadAddWord, proofreadIgnoreLint, subscribeProofreadState } from "./grammar-worker";
 import { ProofreadScheduler, invalidateLintCache } from "./proofread-scheduler";
 export { invalidateLintCache } from "./proofread-scheduler";
@@ -24,6 +24,8 @@ import {
 const DWELL_MS = 160;
 /** Grace after the pointer leaves before the card closes. */
 const LEAVE_GRACE_MS = 260;
+/** Coalesce bursts of rich-editor DOM mutations before re-walking editor text. */
+const MUTATION_DEBOUNCE_MS = 120;
 
 export interface HoverCardState {
   issue: ProofreadIssue;
@@ -41,7 +43,13 @@ export interface ApplyFixResult {
 
 /** Session-scoped ignores (per tab), shared across fields. */
 const sessionIgnores = new Set<string>();
-subscribeProofreadState(invalidateLintCache);
+let proofreadStateSubscribed = false;
+
+function ensureProofreadStateSubscribed(): void {
+  if (proofreadStateSubscribed) return;
+  proofreadStateSubscribed = true;
+  subscribeProofreadState(invalidateLintCache);
+}
 
 const HIGHLIGHT_SPELL = "hone-spell";
 const HIGHLIGHT_GRAMMAR = "hone-grammar";
@@ -120,25 +128,32 @@ export class LiveProofreader {
   private isNative: boolean;
 
   private checkedText = "";
+  private lastSeenText = "";
+  private hasUserEdited = false;
+  private isComposing = false;
   private scheduler: ProofreadScheduler | null = null;
   private observer: MutationObserver | null = null;
+  private resizeObserver: ResizeObserver | null = null;
   private running = false;
   private savedSpellcheck: string | null = null;
   private nativeSpellcheckDisabled = false;
 
   /** Filtered issues currently underlined (what the user sees). */
   private paintedIssues: ProofreadIssue[] = [];
-  /** Cached rects per painted issue (native fields only, hit-testing). */
-  private nativeRects: DOMRect[][] = [];
-  private nativeRectsValid = false;
+  /** Cached rects per painted issue (hit-testing for both native and CE fields). */
+  private issueRects: DOMRect[][] = [];
+  private issueRectsValid = false;
 
   private hoveredIssue: ProofreadIssue | null = null;
   /** The issue the open card is currently showing (click-to-open toggling). */
   private cardIssue: ProofreadIssue | null = null;
   /** Issue whose card was just closed by a click — don't hover-reopen it. */
   private suppressIssue: ProofreadIssue | null = null;
+  private removeDeepCardListeners: (() => void)[] = [];
   private dwellTimer = 0;
   private closeTimer = 0;
+  private mutationTimer = 0;
+  private postFixTimer = 0;
   private cardElement: HTMLElement | null = null;
   private rafId = 0;
   private removeDeepListeners: (() => void)[] = [];
@@ -162,24 +177,65 @@ export class LiveProofreader {
   start(): void {
     if (this.running) return;
     this.running = true;
-    injectHighlightStyles(this.element.ownerDocument);
+    this.hasUserEdited = false;
+    this.isComposing = false;
+    ensureProofreadStateSubscribed();
+    if (!this.isNative) injectHighlightStyles(this.element.ownerDocument);
     this.disableNativeSpellcheck();
     this.scheduler = new ProofreadScheduler(lintForIssues, (text, issues) => {
       if (!this.running) return;
-      if (this.safeGetText() !== text) {
+      const current = this.safeGetText();
+      if (current !== null && current !== text) {
         this.handleInput();
         return;
       }
       this.checkedText = text;
+      this.lastSeenText = text;
       this.publish(issues);
     });
+
+    // Restore cached underlines for unchanged text without sending a cold lint
+    // IPC on focus; uncached text still waits until the user actually edits.
+    const initialText = this.safeGetText() ?? "";
+    this.checkedText = initialText;
+    this.lastSeenText = initialText;
+    this.scheduler.hydrateFromCache(initialText);
+
     if (!this.isNative) {
       this.observer = new MutationObserver(() => {
-        if (this.safeGetText() !== this.checkedText) this.handleInput();
+        this.invalidateIssueRects();
+        if (!this.running || this.isComposing) return;
+        if (!this.hasUserEdited) {
+          if (this.paintedIssues.length > 0) {
+            const current = this.safeGetText();
+            if (current !== null && current !== this.lastSeenText) {
+              this.closeHoverCard();
+              this.scheduler?.hydrateFromCache(current);
+            }
+          }
+          return;
+        }
+        if (this.mutationTimer) return;
+        this.mutationTimer = window.setTimeout(() => {
+          this.mutationTimer = 0;
+          if (!this.running || this.isComposing || !this.hasUserEdited) return;
+          const current = this.safeGetText();
+          if (current !== null && current !== this.lastSeenText) {
+            this.handleInput();
+          }
+        }, MUTATION_DEBOUNCE_MS);
       });
       this.observer.observe(this.element, { childList: true, characterData: true, subtree: true });
     }
 
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.invalidateIssueRects();
+      });
+      this.resizeObserver.observe(this.element);
+    }
+
+    this.element.addEventListener("beforeinput", this.handleBeforeInput, true);
     this.element.addEventListener("input", this.handleInput, true);
     this.element.addEventListener("compositionstart", this.handleCompositionStart);
     this.element.addEventListener("compositionend", this.handleCompositionEnd);
@@ -190,21 +246,23 @@ export class LiveProofreader {
     this.removeDeepListeners = [
       addDeepEventListener("scroll", this.handleViewportChange as EventListener, true),
       addDeepEventListener("resize", this.handleViewportChange as EventListener, true),
-      addDeepEventListener("keydown", this.handleKeyDown as EventListener, true),
-      addDeepEventListener("pointermove", this.handleGlobalPointerMove as EventListener, true),
     ];
-
-    this.scheduler.update(this.safeGetText() ?? "");
   }
 
   stop(): void {
     this.running = false;
+    this.hasUserEdited = false;
+    this.isComposing = false;
     this.restoreNativeSpellcheck();
     this.scheduler?.stop();
     this.scheduler = null;
     this.observer?.disconnect();
     this.observer = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.clearTimers();
+    this.detachGlobalCardListeners();
+    this.element.removeEventListener("beforeinput", this.handleBeforeInput, true);
     this.element.removeEventListener("input", this.handleInput, true);
     this.element.removeEventListener("compositionstart", this.handleCompositionStart);
     this.element.removeEventListener("compositionend", this.handleCompositionEnd);
@@ -217,10 +275,27 @@ export class LiveProofreader {
 
     this.closeHoverCard();
     this.paintedIssues = [];
-    this.nativeRects = [];
+    this.issueRects = [];
+    this.issueRectsValid = false;
     this.checkedText = "";
+    this.lastSeenText = "";
     this.clearHighlights();
+    clearRangeMirror();
     this.onIssues([]);
+  }
+
+  private attachGlobalCardListeners(): void {
+    if (this.removeDeepCardListeners.length > 0) return;
+    this.removeDeepCardListeners = [
+      addDeepEventListener("keydown", this.handleKeyDown as EventListener, true),
+      addDeepEventListener("pointermove", this.handleGlobalPointerMove as EventListener, true),
+    ];
+  }
+
+  private detachGlobalCardListeners(): void {
+    if (this.removeDeepCardListeners.length === 0) return;
+    for (const remove of this.removeDeepCardListeners) remove();
+    this.removeDeepCardListeners = [];
   }
 
   /** The hover card registers itself so pointer-over-card keeps it open. */
@@ -246,7 +321,8 @@ export class LiveProofreader {
   }
 
   closeHoverCard(): void {
-    this.clearTimers();
+    this.clearCardTimers();
+    this.detachGlobalCardListeners();
     this.hoveredIssue = null;
     this.cardIssue = null;
     // Unconditional: even if this controller never opened a card (e.g. it
@@ -255,7 +331,7 @@ export class LiveProofreader {
     this.onHoverCard(null);
   }
 
-  private clearTimers(): void {
+  private clearCardTimers(): void {
     if (this.dwellTimer) window.clearTimeout(this.dwellTimer);
     this.dwellTimer = 0;
     if (this.closeTimer) window.clearTimeout(this.closeTimer);
@@ -264,21 +340,49 @@ export class LiveProofreader {
     this.rafId = 0;
   }
 
+  private clearTimers(): void {
+    this.clearCardTimers();
+    if (this.mutationTimer) window.clearTimeout(this.mutationTimer);
+    this.mutationTimer = 0;
+    if (this.postFixTimer) window.clearTimeout(this.postFixTimer);
+    this.postFixTimer = 0;
+  }
+
   // ── checking ───────────────────────────────────────────────────────────
 
+  private handleBeforeInput = (): void => {
+    this.hasUserEdited = true;
+  };
+
   private handleInput = (): void => {
+    if (this.mutationTimer) {
+      window.clearTimeout(this.mutationTimer);
+      this.mutationTimer = 0;
+    }
+    this.hasUserEdited = true;
     this.closeHoverCard();
-    this.invalidateNativeRects();
-    this.scheduler?.update(this.safeGetText() ?? "");
+    this.invalidateIssueRects();
+    const text = this.safeGetText() ?? "";
+    this.lastSeenText = text;
+    this.scheduler?.update(text);
   };
 
   private handleCompositionStart = (): void => {
+    this.isComposing = true;
+    if (this.mutationTimer) {
+      window.clearTimeout(this.mutationTimer);
+      this.mutationTimer = 0;
+    }
     this.closeHoverCard();
     this.scheduler?.pause();
   };
 
   private handleCompositionEnd = (): void => {
-    this.scheduler?.resume(this.safeGetText() ?? "");
+    this.isComposing = false;
+    this.hasUserEdited = true;
+    const text = this.safeGetText() ?? "";
+    this.lastSeenText = text;
+    this.scheduler?.resume(text);
   };
 
   private safeGetText(): string | null {
@@ -297,7 +401,7 @@ export class LiveProofreader {
       return flagged && !sessionIgnores.has(ignoreKey(issue, flagged));
     });
     this.paintedIssues = visible;
-    this.invalidateNativeRects();
+    this.invalidateIssueRects();
     this.paintHighlights();
     this.onIssues(visible);
   }
@@ -305,6 +409,10 @@ export class LiveProofreader {
   private paintHighlights(): void {
     if (this.isNative || !supportsCssHighlights()) return;
     if (!this.element.isConnected) return;
+    if (this.paintedIssues.length === 0) {
+      this.clearHighlights();
+      return;
+    }
 
     const spellRanges: Range[] = [];
     const grammarRanges: Range[] = [];
@@ -357,6 +465,7 @@ export class LiveProofreader {
       this.closeHoverCard();
       return;
     }
+    if (this.paintedIssues.length === 0) return;
     if (this.rafId) return;
     const x = e.clientX;
     const y = e.clientY;
@@ -397,6 +506,7 @@ export class LiveProofreader {
 
   private handleBlur = (): void => {
     this.closeHoverCard();
+    if (this.isNative) clearRangeMirror();
   };
 
   /**
@@ -453,16 +563,16 @@ export class LiveProofreader {
   };
 
   private handleViewportChange = (): void => {
-    this.invalidateNativeRects();
+    this.invalidateIssueRects();
     if (this.hoveredIssue) {
       // Anchor moved under the pointer; easiest correct move is to close.
       this.closeHoverCard();
     }
   };
 
-  private invalidateNativeRects(): void {
-    this.nativeRects = [];
-    this.nativeRectsValid = false;
+  private invalidateIssueRects(): void {
+    this.issueRects = [];
+    this.issueRectsValid = false;
   }
 
   private hitTest(x: number, y: number): void {
@@ -475,6 +585,7 @@ export class LiveProofreader {
         this.dwellTimer = 0;
       }
       this.hoveredIssue = null;
+      if (!this.cardIssue) this.detachGlobalCardListeners();
       this.suppressIssue = null; // pointer left — allow hover again
       return;
     }
@@ -487,6 +598,7 @@ export class LiveProofreader {
     if (this.suppressIssue === issue) return; // click-dismissed; stay quiet
 
     this.hoveredIssue = issue;
+    this.attachGlobalCardListeners();
     if (this.dwellTimer) window.clearTimeout(this.dwellTimer);
     this.dwellTimer = window.setTimeout(() => {
       this.dwellTimer = 0;
@@ -501,6 +613,7 @@ export class LiveProofreader {
     if (!anchor) return;
     this.hoveredIssue = issue;
     this.cardIssue = issue;
+    this.attachGlobalCardListeners();
     if (this.closeTimer) {
       window.clearTimeout(this.closeTimer);
       this.closeTimer = 0;
@@ -546,7 +659,7 @@ export class LiveProofreader {
       const tx = topPoint.left;
       const ty = topPoint.top;
       for (let i = 0; i < this.paintedIssues.length; i++) {
-        const rects = this.nativeRectsFor(i);
+        const rects = this.issueRectsFor(i);
         for (const rect of rects) {
           const padY = Math.max(4, rect.height * 0.35);
           if (
@@ -578,12 +691,40 @@ export class LiveProofreader {
     );
   }
 
-  private nativeRectsFor(index: number): DOMRect[] {
-    if (!this.nativeRectsValid) {
-      this.nativeRects = getSpansClientRects(this.adapter, this.paintedIssues);
-      this.nativeRectsValid = true;
+  private issueRectsFor(index: number): DOMRect[] {
+    if (!this.issueRectsValid) {
+      try {
+        const groups = getSpansClientRects(this.adapter, this.paintedIssues);
+        if (!this.isNative) {
+          const cs = getComputedStyle(this.element);
+          const isClippingOverflow = (val: string) =>
+            val === "hidden" || val === "clip" || val === "scroll" || val === "auto";
+          const clipX = isClippingOverflow(cs.overflowX) && this.element.scrollWidth > this.element.clientWidth;
+          const clipY = isClippingOverflow(cs.overflowY) && this.element.scrollHeight > this.element.clientHeight;
+          if (clipX || clipY) {
+            const clip = toTopViewport(this.element, this.element.getBoundingClientRect());
+            this.issueRects = groups.map((rects) =>
+              rects.flatMap((rect) => {
+                const left = clipX ? Math.max(rect.left, clip.left) : rect.left;
+                const right = clipX ? Math.min(rect.right, clip.right) : rect.right;
+                const top = clipY ? Math.max(rect.top, clip.top) : rect.top;
+                const bottom = clipY ? Math.min(rect.bottom, clip.bottom) : rect.bottom;
+                if (right <= left || bottom <= top) return [];
+                return [new DOMRect(left, top, right - left, bottom - top)];
+              }),
+            );
+          } else {
+            this.issueRects = groups;
+          }
+        } else {
+          this.issueRects = groups;
+        }
+      } catch {
+        this.issueRects = [];
+      }
+      this.issueRectsValid = true;
     }
-    return this.nativeRects[index] ?? [];
+    return this.issueRects[index] ?? [];
   }
 
   /** Anchor rect for the hover card (first client rect of the span). */
@@ -673,10 +814,18 @@ export class LiveProofreader {
       // Check immediately so fresh underlines land right after the edit, and
       // again shortly after: Slate/Lexical flush their DOM a beat after the
       // transaction resolves, and the lint cache makes the retry free.
-      this.scheduler?.update(this.safeGetText() ?? "", 0);
-      window.setTimeout(() => {
-        if (this.running && this.checkedText !== this.safeGetText()) {
-          this.scheduler?.update(this.safeGetText() ?? "", 0);
+      this.hasUserEdited = true;
+      const updatedText = this.safeGetText() ?? "";
+      this.lastSeenText = updatedText;
+      this.scheduler?.update(updatedText, 0);
+      if (this.postFixTimer) window.clearTimeout(this.postFixTimer);
+      this.postFixTimer = window.setTimeout(() => {
+        this.postFixTimer = 0;
+        if (!this.running) return;
+        const current = this.safeGetText();
+        if (current !== null && this.checkedText !== current) {
+          this.lastSeenText = current;
+          this.scheduler?.update(current, 0);
         }
       }, 350);
     }

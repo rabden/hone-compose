@@ -57,7 +57,10 @@ export function subscribeProofreadState(listener: () => void): () => void {
   ) => {
     if (
       areaName === "local" &&
-      ("proofreadWords" in changes || "proofreadIgnoredLintHashes" in changes)
+      ("proofreadWords" in changes ||
+        "proofreadIgnoredLintHashes" in changes ||
+        "proofreadEngine" in changes ||
+        "neuralPackRevision" in changes)
     ) {
       listener();
     }

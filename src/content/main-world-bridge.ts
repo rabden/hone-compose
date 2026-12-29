@@ -477,11 +477,13 @@ const requestTypes = new Set([
 ]);
 const activeRoots = new WeakSet<HTMLElement>();
 
-window.addEventListener("message", async (event) => {
-  const data = event.data;
-  if (event.source !== window || !data || !requestTypes.has(data.type) ||
-      typeof data.requestId !== "string" || typeof data.targetId !== "string") return;
-  const { requestId, targetId, beforeText, expectedSlice } = data;
+async function handleTransaction(data: Record<string, unknown>): Promise<void> {
+  const { requestId, targetId, beforeText, expectedSlice } = data as {
+    requestId: string;
+    targetId: string;
+    beforeText: unknown;
+    expectedSlice: unknown;
+  };
   const reply = (success: boolean, changed: boolean) => window.postMessage({
     type: "HONE_TRANSACTION_RESULT", requestId, targetId, beforeText, expectedSlice, success, changed,
   }, "*");
@@ -524,7 +526,7 @@ window.addEventListener("message", async (event) => {
     activeRoots.delete(root);
     reply(success, mutated || read() !== tx.beforeText);
   }
-});
+}
 
 /**
  * Editors with their own undo manager that does not watch native input (TinyMCE)
@@ -546,10 +548,23 @@ function findTinyEditor(root: HTMLElement): TinyEditor | null {
   }
 }
 
+// Single synchronous listener avoids allocating a Promise on every unrelated
+// window.postMessage emitted by host pages.
 window.addEventListener("message", (event) => {
   const data = event.data;
-  if (event.source !== window || data?.type !== "HONE_UNDO_CHECKPOINT" ||
-      typeof data.requestId !== "string" || typeof data.targetId !== "string") return;
+  if (
+    event.source !== window ||
+    !data ||
+    typeof data.requestId !== "string" ||
+    typeof data.targetId !== "string"
+  ) {
+    return;
+  }
+  if (requestTypes.has(data.type)) {
+    void handleTransaction(data);
+    return;
+  }
+  if (data.type !== "HONE_UNDO_CHECKPOINT") return;
   const element = findTarget(data.targetId);
   let success = false;
   if (element) {

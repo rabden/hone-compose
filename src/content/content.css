@@ -1,7 +1,11 @@
-@import "@fontsource-variable/geist";
-@import "@fontsource-variable/noto-sans";
-@import "tailwindcss";
-@import "shadcn/tailwind.css";
+@import "tailwindcss" source(none);
+@source ".";
+@source "../components/hone-logo.tsx";
+@source "../components/ui/dotm-square-12.tsx";
+@source "../components/ui/material-design-3-button.tsx";
+@source "../components/ui/slider.tsx";
+@source "../lib/action-icons.tsx";
+@source "../lib/dotmatrix-core";
 @import "../components/dotmatrix-loader.css";
 
 @custom-variant dark (&:is(.dark *));
@@ -29,7 +33,7 @@
     --border: oklch(0.762152 0.014090 263.0125);
     --input: oklch(0.762152 0.014090 263.0125);
     --ring: oklch(0.484162 0.075260 246.5208);
-    font-family: "Geist Variable", system-ui, sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     color-scheme: light;
     cursor: default;
 }
@@ -90,7 +94,7 @@
 }
 
 @theme inline {
-    --font-sans: "Geist Variable", system-ui, sans-serif;
+    --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     --color-background: var(--background);
     --color-foreground: var(--foreground);
     --color-card: var(--card);
@@ -302,10 +306,6 @@
     position: fixed;
     pointer-events: none;
     z-index: 2147483646;
-}
-
-.font-noto {
-    font-family: "Noto Sans Variable", "Noto Sans", sans-serif;
 }
 
 /* ── Custom scrollbar (scoped to shadow root) ── */

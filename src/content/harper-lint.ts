@@ -19,7 +19,30 @@ import {
 
 const configuredLinters = new WeakSet<Linter>();
 
-async function ensureProofreadRules(linter: Linter): Promise<void> {
+// Harper 2.0.0 builds a Levenshtein distance-4 automaton for unknown words;
+// a single 30+ char token permanently spikes WASM linear memory by +96–296 MB
+// and stalls for 1.5s+. Replace >28-char letter/apostrophe runs with equal-length
+// spaces so UTF-16 offsets stay 1:1 while preserving real words up to
+// "antidisestablishmentarianism" (28 chars).
+const LONG_WORD_RE = /[\p{L}']{29,}/gu;
+
+export function maskLongWordsWithRanges(text: string): {
+  text: string;
+  maskedRanges: { start: number; end: number }[];
+} {
+  const maskedRanges: { start: number; end: number }[] = [];
+  const masked = text.replace(LONG_WORD_RE, (match, offset: number) => {
+    maskedRanges.push({ start: offset, end: offset + match.length });
+    return " ".repeat(match.length);
+  });
+  return { text: masked, maskedRanges };
+}
+
+export function maskLongWords(text: string): string {
+  return maskLongWordsWithRanges(text).text;
+}
+
+export async function ensureProofreadRules(linter: Linter): Promise<void> {
   if (configuredLinters.has(linter)) return;
   if (typeof linter.getLintConfig === "function" && typeof linter.setLintConfig === "function") {
     const config = await linter.getLintConfig();
@@ -38,39 +61,67 @@ async function ensureProofreadRules(linter: Linter): Promise<void> {
 export async function runHarperLint(
   linter: Linter,
   text: string,
-  options?: { densityGuard?: boolean },
+  options?: {
+    densityGuard?: boolean;
+    isIgnoredHash?: (hash: string | undefined) => boolean;
+    skipLoadState?: boolean;
+  },
 ): Promise<ProofreadIssue[]> {
   await ensureProofreadRules(linter);
-  await loadProofreadState();
+  if (!options?.skipLoadState) {
+    await loadProofreadState();
+  }
+  const checkIgnored = options?.isIgnoredHash ?? isIgnoredHash;
+  const { text: lintText, maskedRanges } = maskLongWordsWithRanges(text);
 
-  const lints = await linter.lint(text, { language: "plaintext" });
+  const lints = await linter.lint(lintText, { language: "plaintext" });
   if (!lints || lints.length === 0) return [];
 
   const raw: RawLint[] = [];
   for (const lint of lints) {
-    let contextHash: string | undefined;
     try {
-      contextHash = String(await linter.contextHash(text, lint));
-    } catch {
-      contextHash = undefined;
-    }
-    if (isIgnoredHash(contextHash)) continue;
+      // Harper already exposes UTF-16 spans, including after astral/ZWJ characters.
+      const span = lint.span();
+      let offsets: { start: number; end: number };
+      try {
+        offsets = { start: span.start, end: span.end };
+      } finally {
+        if (typeof span.free === "function") span.free();
+      }
+      // Drop artificial whitespace/formatting lints induced by masking >28-char tokens.
+      if (maskedRanges.some((r) => r.start < offsets.end && offsets.start < r.end)) {
+        continue;
+      }
 
-    // Harper already exposes UTF-16 spans, including after astral/ZWJ characters.
-    const span = lint.span();
-    const offsets = { start: span.start, end: span.end };
-    span.free();
-    raw.push({
-      span: offsets,
-      lintKind: lint.lint_kind(),
-      message: lint.message(),
-      problemText: lint.get_problem_text(),
-      suggestions: lint.suggestions().map((s) => ({
-        kind: s.kind() as number,
-        replacementText: s.get_replacement_text(),
-      })),
-      ...(contextHash ? { contextHash } : {}),
-    });
+      let contextHash: string | undefined;
+      try {
+        contextHash = String(await linter.contextHash(text, lint));
+      } catch {
+        contextHash = undefined;
+      }
+      if (checkIgnored(contextHash)) continue;
+
+      const suggestions = lint.suggestions().map((s) => {
+        try {
+          return {
+            kind: s.kind() as number,
+            replacementText: s.get_replacement_text(),
+          };
+        } finally {
+          if (typeof s.free === "function") s.free();
+        }
+      });
+      raw.push({
+        span: offsets,
+        lintKind: lint.lint_kind(),
+        message: lint.message(),
+        problemText: lint.get_problem_text(),
+        suggestions,
+        ...(contextHash ? { contextHash } : {}),
+      });
+    } finally {
+      if (typeof lint.free === "function") lint.free();
+    }
   }
 
   const issues = harperLintsToIssues(raw, text);

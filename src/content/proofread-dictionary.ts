@@ -65,6 +65,10 @@ export function getDictionaryWords(): string[] {
   return Array.from(words);
 }
 
+export function getIgnoredLintHashes(): string[] {
+  return Array.from(ignoredHashes);
+}
+
 export function isIgnoredHash(hash: string | undefined): boolean {
   return !!hash && ignoredHashes.has(hash);
 }
