@@ -226,7 +226,7 @@
 
 /* ── Pill Strip Floating Action Menu (Liquid Glass + Adaptive Ink) ── */
 .hone-pill-shell {
-    --hone-pill-bg: rgba(248, 249, 252, 0.68);
+    --hone-pill-bg: rgba(246, 248, 252, 0.88);
     --hone-pill-text: #3F454D;
     --hone-pill-text-active: #111318;
     --hone-pill-text-body: #181A1F;
@@ -243,11 +243,11 @@
     --hone-pill-kbd-fg: #4B5563;
     --hone-pill-kbd-bg: rgba(15, 23, 42, 0.04);
     --hone-pill-kbd-border: rgba(15, 23, 42, 0.14);
-    --hone-pill-rim-top: rgba(255, 255, 255, 0.72);
-    --hone-pill-rim-mid: rgba(15, 23, 42, 0.06);
-    --hone-pill-rim-bottom: rgba(15, 23, 42, 0.14);
-    --hone-pill-sheen-top: rgba(255, 255, 255, 0.24);
-    --hone-pill-sheen-bottom: rgba(15, 23, 42, 0.03);
+    --hone-pill-rim-top: rgba(255, 255, 255, 0.82);
+    --hone-pill-rim-mid: rgba(15, 23, 42, 0.04);
+    --hone-pill-rim-bottom: rgba(15, 23, 42, 0.16);
+    --hone-pill-sheen-top: rgba(255, 255, 255, 0.28);
+    --hone-pill-sheen-bottom: rgba(15, 23, 42, 0.04);
     --hone-pill-scrollbar: rgba(15, 23, 42, 0.28);
     --hone-pill-diff-del-bg: rgba(220, 38, 38, 0.14);
     --hone-pill-diff-del-fg: #B91C1C;
@@ -263,16 +263,13 @@
     --hone-pill-focus-ring: rgba(37, 99, 235, 0.65);
 
     position: fixed;
-    display: inline-flex;
-    flex-direction: column;
+    display: flex;
     align-items: center;
     justify-content: center;
     border: none;
     border-radius: 15px;
-    padding: 4px;
-    width: fit-content;
-    max-width: min(418px, calc(100vw - 16px));
-    height: auto;
+    padding: 0;
+    max-width: calc(100vw - 16px);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -283,47 +280,38 @@
     z-index: 2147483646;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    .hone-pill-shell {
-        transition:
-            width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-            border-radius 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-            padding 0.2s ease;
-    }
-}
-
-/* Dark theme defaults (mirrors prototype palette) */
+/* Dark theme defaults (mirrors prototype palette with denser dark tint) */
 @media (prefers-color-scheme: dark) {
     .hone-pill-shell {
-        --hone-pill-bg: rgba(28, 30, 35, 0.56);
+        --hone-pill-bg: rgba(22, 24, 29, 0.86);
         --hone-pill-text: #B8BDC2;
         --hone-pill-text-active: #F3F4F6;
         --hone-pill-text-body: #E5E7EB;
-        --hone-pill-text-muted: #7D848C;
+        --hone-pill-text-muted: #8B929A;
         --hone-pill-icon: #9CA3AF;
         --hone-pill-icon-active: #E5E7EB;
         --hone-pill-chevron: #7D848C;
         --hone-pill-chevron-active: #D1D5DB;
-        --hone-pill-hover-bg: rgba(255, 255, 255, 0.09);
-        --hone-pill-circle-bg: rgba(255, 255, 255, 0.06);
-        --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.13);
+        --hone-pill-hover-bg: rgba(255, 255, 255, 0.1);
+        --hone-pill-circle-bg: rgba(255, 255, 255, 0.07);
+        --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.14);
         --hone-pill-circle-fg: #9CA3AF;
         --hone-pill-circle-hover-fg: #F3F4F6;
         --hone-pill-kbd-fg: #9CA3AF;
-        --hone-pill-kbd-bg: rgba(255, 255, 255, 0.04);
-        --hone-pill-kbd-border: rgba(255, 255, 255, 0.12);
-        --hone-pill-rim-top: rgba(255, 255, 255, 0.22);
-        --hone-pill-rim-mid: rgba(255, 255, 255, 0.025);
-        --hone-pill-rim-bottom: rgba(255, 255, 255, 0.12);
-        --hone-pill-sheen-top: rgba(255, 255, 255, 0.055);
-        --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.032);
-        --hone-pill-scrollbar: rgba(255, 255, 255, 0.22);
-        --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.28);
-        --hone-pill-diff-del-fg: #F2A2A2;
-        --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.34);
-        --hone-pill-diff-add-fg: #5CE0A0;
-        --hone-pill-cancel-fg: #9CA3AF;
-        --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.07);
+        --hone-pill-kbd-bg: rgba(255, 255, 255, 0.05);
+        --hone-pill-kbd-border: rgba(255, 255, 255, 0.14);
+        --hone-pill-rim-top: rgba(255, 255, 255, 0.24);
+        --hone-pill-rim-mid: rgba(255, 255, 255, 0.015);
+        --hone-pill-rim-bottom: rgba(255, 255, 255, 0.14);
+        --hone-pill-sheen-top: rgba(255, 255, 255, 0.07);
+        --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.04);
+        --hone-pill-scrollbar: rgba(255, 255, 255, 0.26);
+        --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.3);
+        --hone-pill-diff-del-fg: #F5AAAA;
+        --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.36);
+        --hone-pill-diff-add-fg: #66E5A7;
+        --hone-pill-cancel-fg: #B5BBC4;
+        --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.08);
         --hone-pill-apply-bg: #BDD6F2;
         --hone-pill-apply-hover-bg: #CFE2F7;
         --hone-pill-apply-fg: #141B24;
@@ -333,36 +321,36 @@
     }
 }
 
-.ai-assistant-shadow-root.dark .hone-pill-shell,
-.hone-pill-shell[data-ink="light"] {
-    --hone-pill-bg: rgba(28, 30, 35, 0.56);
+.ai-assistant-shadow-root.dark .hone-pill-shell {
+    --hone-pill-bg: rgba(22, 24, 29, 0.86);
     --hone-pill-text: #B8BDC2;
     --hone-pill-text-active: #F3F4F6;
     --hone-pill-text-body: #E5E7EB;
-    --hone-pill-text-muted: #7D848C;
+    --hone-pill-text-muted: #8B929A;
     --hone-pill-icon: #9CA3AF;
     --hone-pill-icon-active: #E5E7EB;
     --hone-pill-chevron: #7D848C;
     --hone-pill-chevron-active: #D1D5DB;
-    --hone-pill-hover-bg: rgba(255, 255, 255, 0.09);
-    --hone-pill-circle-bg: rgba(255, 255, 255, 0.06);
-    --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.13);
+    --hone-pill-hover-bg: rgba(255, 255, 255, 0.1);
+    --hone-pill-circle-bg: rgba(255, 255, 255, 0.07);
+    --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.14);
     --hone-pill-circle-fg: #9CA3AF;
     --hone-pill-circle-hover-fg: #F3F4F6;
     --hone-pill-kbd-fg: #9CA3AF;
-    --hone-pill-kbd-bg: rgba(255, 255, 255, 0.04);
-    --hone-pill-kbd-border: rgba(255, 255, 255, 0.12);
-    --hone-pill-rim-top: rgba(255, 255, 255, 0.22);
-    --hone-pill-rim-mid: rgba(255, 255, 255, 0.025);
-    --hone-pill-rim-bottom: rgba(255, 255, 255, 0.12);
-    --hone-pill-sheen-top: rgba(255, 255, 255, 0.055);
-    --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.032);
-    --hone-pill-scrollbar: rgba(255, 255, 255, 0.22);
-    --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.28);
-    --hone-pill-diff-del-fg: #F2A2A2;
-    --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.34);
-    --hone-pill-diff-add-fg: #5CE0A0;
-    --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.07);
+    --hone-pill-kbd-bg: rgba(255, 255, 255, 0.05);
+    --hone-pill-kbd-border: rgba(255, 255, 255, 0.14);
+    --hone-pill-rim-top: rgba(255, 255, 255, 0.24);
+    --hone-pill-rim-mid: rgba(255, 255, 255, 0.015);
+    --hone-pill-rim-bottom: rgba(255, 255, 255, 0.14);
+    --hone-pill-sheen-top: rgba(255, 255, 255, 0.07);
+    --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.04);
+    --hone-pill-scrollbar: rgba(255, 255, 255, 0.26);
+    --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.3);
+    --hone-pill-diff-del-fg: #F5AAAA;
+    --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.36);
+    --hone-pill-diff-add-fg: #66E5A7;
+    --hone-pill-cancel-fg: #B5BBC4;
+    --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.08);
     --hone-pill-apply-bg: #BDD6F2;
     --hone-pill-apply-hover-bg: #CFE2F7;
     --hone-pill-apply-fg: #141B24;
@@ -371,45 +359,77 @@
     --hone-pill-focus-ring: rgba(189, 214, 242, 0.8);
 }
 
-/* Override back to crisp dark ink when GlassSurface detects a light webpage behind the pill */
-.ai-assistant-shadow-root.dark .hone-pill-shell[data-ink="dark"],
-.hone-pill-shell[data-ink="dark"] {
-    --hone-pill-bg: rgba(248, 249, 252, 0.68);
-    --hone-pill-text: #3F454D;
-    --hone-pill-text-active: #111318;
-    --hone-pill-text-body: #181A1F;
-    --hone-pill-text-muted: #6B7280;
-    --hone-pill-icon: #5C6470;
-    --hone-pill-icon-active: #111318;
-    --hone-pill-chevron: #6B7280;
-    --hone-pill-chevron-active: #1F2937;
-    --hone-pill-hover-bg: rgba(15, 23, 42, 0.08);
-    --hone-pill-circle-bg: rgba(15, 23, 42, 0.06);
-    --hone-pill-circle-hover-bg: rgba(15, 23, 42, 0.12);
-    --hone-pill-circle-fg: #4B5563;
-    --hone-pill-circle-hover-fg: #111318;
-    --hone-pill-kbd-fg: #4B5563;
-    --hone-pill-kbd-bg: rgba(15, 23, 42, 0.04);
-    --hone-pill-kbd-border: rgba(15, 23, 42, 0.14);
-    --hone-pill-rim-top: rgba(255, 255, 255, 0.72);
-    --hone-pill-rim-mid: rgba(15, 23, 42, 0.06);
-    --hone-pill-rim-bottom: rgba(15, 23, 42, 0.14);
-    --hone-pill-sheen-top: rgba(255, 255, 255, 0.24);
-    --hone-pill-sheen-bottom: rgba(15, 23, 42, 0.03);
-    --hone-pill-scrollbar: rgba(15, 23, 42, 0.28);
-    --hone-pill-diff-del-bg: rgba(220, 38, 38, 0.14);
-    --hone-pill-diff-del-fg: #B91C1C;
-    --hone-pill-diff-add-bg: rgba(16, 185, 129, 0.16);
-    --hone-pill-diff-add-fg: #047857;
-    --hone-pill-cancel-hover-bg: rgba(15, 23, 42, 0.07);
-    --hone-pill-apply-bg: #1E293B;
-    --hone-pill-apply-hover-bg: #0F172A;
-    --hone-pill-apply-fg: #F8FAFC;
-    --hone-pill-apply-key-bg: rgba(255, 255, 255, 0.16);
-    --hone-pill-apply-key-fg: #E2E8F0;
-    --hone-pill-focus-ring: rgba(37, 99, 235, 0.65);
+.hone-pill-glass {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
 }
 
+.hone-pill-clip {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: inherit;
+    z-index: 1;
+}
+
+.hone-pill-stage {
+    flex: 0 0 auto;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 4px;
+    width: max-content;
+    max-width: calc(100vw - 16px);
+    will-change: opacity, transform, filter;
+}
+
+.hone-pill-stage.is-menu {
+    min-width: 210px;
+    width: max-content;
+    max-width: min(418px, calc(100vw - 16px));
+    align-items: stretch;
+    padding: 4px;
+}
+
+.hone-pill-stage.is-loading {
+    min-width: 0;
+    width: max-content;
+    padding: 5px 14px 5px 6px;
+}
+
+.hone-pill-stage.is-result {
+    width: min(396px, calc(100vw - 16px));
+    max-width: min(418px, calc(100vw - 16px));
+    align-items: stretch;
+    padding: 12px 14px 10px 14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .hone-pill-stage {
+        animation: hone-pill-stage-enter 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+}
+
+@keyframes hone-pill-stage-enter {
+    from {
+        opacity: 0;
+        transform: scale(0.95);
+        filter: blur(4px);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+        filter: blur(0);
+    }
+}
+
+/* Fixed top & bottom fresnel rim hairline — never rotates or tracks pointer */
 .hone-pill-shell::before {
     content: "";
     position: absolute;
@@ -430,19 +450,20 @@
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
     pointer-events: none;
-    z-index: 2;
+    z-index: 3;
 }
 
+/* Fixed top & bottom soft fresnel glare sheen */
 .hone-pill-shell::after {
     content: "";
     position: absolute;
     inset: 0;
     border-radius: inherit;
     background:
-        radial-gradient(110% 34% at 50% 0%, var(--hone-pill-sheen-top) 0%, transparent 70%),
-        radial-gradient(110% 34% at 50% 100%, var(--hone-pill-sheen-bottom) 0%, transparent 70%);
+        radial-gradient(110% 36% at 50% 0%, var(--hone-pill-sheen-top) 0%, transparent 72%),
+        radial-gradient(110% 36% at 50% 100%, var(--hone-pill-sheen-bottom) 0%, transparent 72%);
     pointer-events: none;
-    z-index: 0;
+    z-index: 2;
 }
 
 @media (forced-colors: active) {
@@ -455,31 +476,6 @@
     .hone-pill-shell::after {
         display: none;
     }
-}
-
-.hone-pill-shell.is-capsule {
-    border-radius: 9999px;
-}
-
-.hone-pill-shell.is-menu {
-    min-width: 210px;
-    max-width: min(418px, calc(100vw - 16px));
-    align-items: stretch;
-    border-radius: 15px;
-    padding: 4px;
-}
-
-.hone-pill-shell.is-loading {
-    min-width: 0;
-    border-radius: 9999px;
-    padding: 5px 14px 5px 6px;
-}
-
-.hone-pill-shell.is-result {
-    max-width: min(418px, calc(100vw - 16px));
-    align-items: stretch;
-    border-radius: 15px;
-    padding: 12px 14px 10px 14px;
 }
 
 .hone-pill-group {
@@ -915,6 +911,9 @@
     letter-spacing: -0.005em;
     max-height: 320px;
     overflow-y: auto;
+    overflow-x: hidden;
+    overflow-wrap: break-word;
+    padding-right: 4px;
     white-space: pre-wrap;
     user-select: text;
     scrollbar-width: thin;

@@ -5540,6 +5540,7 @@ const createSheet = ({
     },
     destroy: () => {
       nearby.disconnect();
+      sizes.disconnect();
       sheet.setOutline(null);
       releaseSheet(sheet);
       engine.sheets.delete(host);
@@ -5550,6 +5551,8 @@ const createSheet = ({
       if (!engine.sheets.size) engine.stop?.();
     },
   };
+  const sizes = new ResizeObserver(() => wake(350));
+  sizes.observe(host);
   const watched = new WeakSet<Element>();
   const near = new Set<Element>();
   const nearby = new IntersectionObserver(
