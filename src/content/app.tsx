@@ -15,7 +15,7 @@ import { GoogleDocsAdapter } from "./google-docs";
 import { copyForManualPaste } from "./rich-editor-replace";
 import { autoPositionElement, type VirtualElement } from "./positioning";
 import { ActionRegistry, type ActionHandler } from "./actions";
-import { FloatingActionMenu } from "./floating-action-menu";
+import { FloatingActionMenu, type MenuItem, type MenuView } from "./floating-action-menu";
 import { OverlayToast, TriggerDot } from "./overlay-chrome";
 import { TargetHighlight } from "./target-highlight";
 import {
@@ -164,9 +164,11 @@ export default function App({
   const [loadingActionId, setLoadingActionId] = useState<string | null>(null);
   const [revealMenuOverride, setRevealMenuOverride] = useState<boolean>(false);
   
-  // Accordion expansion states (lifted to allow unified keyboard navigation)
-  const [toneExpanded, setToneExpanded] = useState<boolean>(false);
-  const [lengthExpanded, setLengthExpanded] = useState<boolean>(false);
+  // Active view inside the morphed pill strip (lifted to allow unified keyboard navigation)
+  const [menuView, setMenuView] = useState<MenuView>("main");
+  const menuViewRef = useRef<MenuView>("main");
+  const hasStripActionsRef = useRef(true);
+  const backFocusIndexRef = useRef<{ tone: number; length: number }>({ tone: 0, length: 0 });
 
   const menuRef = useRef<HTMLDivElement>(null);
   const registryRef = useRef<ActionRegistry | null>(null);
@@ -967,6 +969,13 @@ export default function App({
           });
         } else if (cardActionIdRef.current) {
           handleCancelCard();
+        } else if (menuViewRef.current !== "main" && hasStripActionsRef.current) {
+          const prevView = menuViewRef.current;
+          setMenuView("main");
+          menuViewRef.current = "main";
+          const targetIdx =
+            prevView === "menu" ? 0 : backFocusIndexRef.current[prevView];
+          setFocusedActionIdx(targetIdx);
         } else {
           setIsMenuOpen(false);
           const el = activeContextRef.current?.adapter?.getElement();
@@ -1265,37 +1274,75 @@ export default function App({
     };
   }, [activeAdapter, clearCardState]);
 
-  // ── Menu keyboard-nav indices (primary → custom → tone → length) ──
+  // ── Menu keyboard-nav items per active morphed pill strip view ──
   const primaryActions = useMemo(() => actions.filter((a) => a.category === "primary"), [actions]);
   const customActions = useMemo(() => actions.filter((a) => a.category === "custom"), [actions]);
   const toneActions = useMemo(() => actions.filter((a) => a.category === "tone"), [actions]);
   const lengthActions = useMemo(() => actions.filter((a) => a.category === "length"), [actions]);
-  // ── Menu keyboard-nav items (primary → custom → tone accordion → tone actions → length accordion → length actions) ──
-  const menuItems = useMemo(() => {
-    const items: (
-      | { type: "action"; action: ActionHandler }
-      | { type: "accordion"; id: "tone" | "length"; label: string }
-    )[] = [];
+  const hasExtraActions = customActions.length > 0;
+  const hasStripActions = primaryActions.length > 0 || toneActions.length > 0 || lengthActions.length > 0;
+  const effectiveMenuView: MenuView = !hasStripActions && hasExtraActions ? "menu" : menuView;
 
-    primaryActions.forEach(a => items.push({ type: "action", action: a }));
-    customActions.forEach(a => items.push({ type: "action", action: a }));
-    
-    if (toneActions.length > 0) {
-      items.push({ type: "accordion", id: "tone", label: "Tone" });
-      if (toneExpanded) {
-        toneActions.forEach(a => items.push({ type: "action", action: a }));
-      }
+  const backFocusIndices = useMemo(() => {
+    const leading = hasExtraActions ? 1 : 0;
+    return {
+      tone: leading + primaryActions.length,
+      length: leading + primaryActions.length + (toneActions.length > 0 ? 1 : 0),
+    };
+  }, [hasExtraActions, primaryActions.length, toneActions.length]);
+
+  useEffect(() => {
+    menuViewRef.current = effectiveMenuView;
+  }, [effectiveMenuView]);
+
+  useEffect(() => {
+    hasStripActionsRef.current = hasStripActions;
+  }, [hasStripActions]);
+
+  useEffect(() => {
+    backFocusIndexRef.current = backFocusIndices;
+  }, [backFocusIndices]);
+
+  const handleSetMenuView = useCallback((view: MenuView, focusIdx?: number) => {
+    menuViewRef.current = view;
+    setMenuView(view);
+    if (focusIdx !== undefined) {
+      setFocusedActionIdx(focusIdx);
+      focusedActionIdxRef.current = focusIdx;
     }
-    
-    if (lengthActions.length > 0) {
-      items.push({ type: "accordion", id: "length", label: "Length" });
-      if (lengthExpanded) {
-        lengthActions.forEach(a => items.push({ type: "action", action: a }));
-      }
+  }, []);
+
+  const menuItems = useMemo<MenuItem[]>(() => {
+    if (effectiveMenuView === "tone") {
+      return [
+        { type: "back", target: "main", restoreFocusId: "open_tone" },
+        ...toneActions.map((action): MenuItem => ({ type: "action", action })),
+      ];
     }
 
+    if (effectiveMenuView === "length") {
+      return [
+        { type: "back", target: "main", restoreFocusId: "open_length" },
+        ...lengthActions.map((action): MenuItem => ({ type: "action", action })),
+      ];
+    }
+
+    if (effectiveMenuView === "menu") {
+      return [
+        ...(hasStripActions
+          ? [{ type: "back", target: "main", restoreFocusId: "open_menu" } as MenuItem]
+          : []),
+        ...customActions.map((action): MenuItem => ({ type: "action", action })),
+      ];
+    }
+
+    const items: MenuItem[] = [];
+    if (hasExtraActions) items.push({ type: "open_menu" });
+    primaryActions.forEach((action) => items.push({ type: "action", action }));
+    if (toneActions.length > 0) items.push({ type: "open_tone" });
+    if (lengthActions.length > 0) items.push({ type: "open_length" });
     return items;
-  }, [primaryActions, customActions, toneActions, lengthActions, toneExpanded, lengthExpanded]);
+  }, [effectiveMenuView, hasExtraActions, hasStripActions, primaryActions, customActions, toneActions, lengthActions]);
 
   const actionItemCount = menuItems.length;
 
@@ -1318,15 +1365,35 @@ export default function App({
     };
   }, [isMenuOpen, clearCardState]);
 
-  // ── Keep editor focused while menu is open ──
+  const prevMenuOpenRef = useRef(false);
+  const initialMenuConfigRef = useRef({ hasStripActions, hasExtraActions, primaryCount: primaryActions.length });
   useEffect(() => {
-    if (isMenuOpen) {
-      const timeout = setTimeout(() => setFocusedActionIdx(0), 0);
-      saveEditorFocus();
-      return () => clearTimeout(timeout);
-    }
+    initialMenuConfigRef.current = {
+      hasStripActions,
+      hasExtraActions,
+      primaryCount: primaryActions.length,
+    };
+  }, [hasStripActions, hasExtraActions, primaryActions.length]);
+
+  // ── Reset view to main strip and keep editor focused when menu opens ──
+  useEffect(() => {
+    const justOpened = isMenuOpen && !prevMenuOpenRef.current;
+    prevMenuOpenRef.current = isMenuOpen;
+    if (!justOpened) return;
+
+    const { hasStripActions: strip, hasExtraActions: extra, primaryCount } = initialMenuConfigRef.current;
+    const initialView: MenuView = !strip && extra ? "menu" : "main";
+    const initialFocus =
+      initialView === "menu"
+        ? strip ? 1 : 0
+        : extra && primaryCount > 0 ? 1 : 0;
+    const timeout = setTimeout(() => {
+      handleSetMenuView(initialView, initialFocus);
+    }, 0);
+    saveEditorFocus();
+    return () => clearTimeout(timeout);
     // Don't restore focus when menu closes - user may have intentionally moved to another input
-  }, [isMenuOpen, saveEditorFocus]);
+  }, [isMenuOpen, saveEditorFocus, handleSetMenuView]);
 
   useEffect(() => {
     focusedActionIdxRef.current = focusedActionIdx;
@@ -1347,9 +1414,26 @@ export default function App({
       const item = menuItems[idx];
       if (!item) return;
 
-      if (item.type === "accordion") {
-        if (item.id === "tone") setToneExpanded(prev => !prev);
-        if (item.id === "length") setLengthExpanded(prev => !prev);
+      if (item.type === "open_menu") {
+        handleSetMenuView("menu", hasStripActions ? 1 : 0);
+        return;
+      }
+      if (item.type === "open_tone") {
+        handleSetMenuView("tone", 1);
+        return;
+      }
+      if (item.type === "open_length") {
+        handleSetMenuView("length", 1);
+        return;
+      }
+      if (item.type === "back") {
+        const restoreIdx =
+          item.restoreFocusId === "open_tone"
+            ? backFocusIndices.tone
+            : item.restoreFocusId === "open_length"
+              ? backFocusIndices.length
+              : 0;
+        handleSetMenuView("main", restoreIdx);
         return;
       }
 
@@ -1364,6 +1448,9 @@ export default function App({
     },
     [
       menuItems,
+      handleSetMenuView,
+      hasStripActions,
+      backFocusIndices,
       inferenceOptions,
       selectedInferenceLevel,
       triggerAIAction,
@@ -1374,13 +1461,6 @@ export default function App({
     !!cardResultText &&
     !loadingActionId &&
     (!cardDiff || cardDiff.some((token) => token.type !== "equal"));
-
-  // The card only exists for explicit AI actions, confirms and the grade picker.
-  const showCard =
-    !!loadingActionId ||
-    !!actionConfirm ||
-    pendingActionOverride?.actionId === "tone_reading_level" ||
-    !!cardActionId;
 
   // ── Capture keyboard so Enter/Space never reach the field behind ──
   useEffect(() => {
@@ -1513,15 +1593,34 @@ export default function App({
 
       if (actionItemCount === 0) return;
 
+      const returnToMainStrip = () => {
+        const prevView = menuViewRef.current;
+        if (prevView === "main" || !hasStripActionsRef.current) return false;
+        const targetIdx =
+          prevView === "menu" ? 0 : backFocusIndexRef.current[prevView];
+        handleSetMenuView("main", targetIdx);
+        return true;
+      };
+
       switch (e.key) {
+        case "ArrowRight":
         case "ArrowDown":
           consumeKeyboardEvent(e);
+          if (menuViewRef.current === "menu" && e.key === "ArrowRight") {
+            activateMenuActionAtIndex(focusedActionIdxRef.current);
+            break;
+          }
           setFocusedActionIdx(
             (prev) => (prev + 1) % actionItemCount,
           );
           break;
+        case "ArrowLeft":
         case "ArrowUp":
           consumeKeyboardEvent(e);
+          if (menuViewRef.current === "menu" && e.key === "ArrowLeft") {
+            returnToMainStrip();
+            break;
+          }
           setFocusedActionIdx(
             (prev) => (prev - 1 + actionItemCount) % actionItemCount,
           );
@@ -1534,7 +1633,9 @@ export default function App({
           break;
         case "Escape":
           consumeKeyboardEvent(e);
-          setIsMenuOpen(false);
+          if (!returnToMainStrip()) {
+            setIsMenuOpen(false);
+          }
           break;
         default:
           break;
@@ -1566,6 +1667,7 @@ export default function App({
     cancelActionConfirm,
     handleApplyCard,
     handleCancelCard,
+    handleSetMenuView,
     isCardOnly,
     canApplyCard,
     loadingActionId,
@@ -1648,8 +1750,6 @@ export default function App({
   const showFieldChrome =
     !!activeContext && !!rect && rect.height >= 5;
 
-  const menuWidth = 264;
-
   const showDot =
     showFieldChrome && !hideDot && activeContext!.type === "input";
   const dotSize = 16;
@@ -1731,11 +1831,11 @@ export default function App({
           menuRef={menuRef}
           top={menuPos.top}
           left={menuPos.left}
-          width={menuWidth}
           shortcut={dropdownShortcut}
           quickShortcut={shortcut}
-
           actions={actions}
+          menuView={effectiveMenuView}
+          onSetMenuView={handleSetMenuView}
           menuItems={menuItems}
           focusedActionIdx={focusedActionIdx}
           onFocusAction={setFocusedActionIdx}
@@ -1743,10 +1843,6 @@ export default function App({
           onCancelPending={() => setPendingActionOverride(null)}
           onTriggerAction={triggerAIAction}
           hasAdapter={!!activeContext?.adapter}
-          toneExpanded={toneExpanded}
-          onSetToneExpanded={setToneExpanded}
-          lengthExpanded={lengthExpanded}
-          onSetLengthExpanded={setLengthExpanded}
           getInferenceOverride={getInferenceOverride}
           cardResultText={cardResultText}
           cardDiff={cardDiff}
@@ -1756,7 +1852,6 @@ export default function App({
           onApplyCard={handleApplyCard}
           onCancelCard={handleCancelCard}
           isCardOnly={isCardOnly}
-          showCard={showCard}
           confirmState={actionConfirm}
           onConfirmAction={actionConfirm?.action === "cancel_generation" ? confirmCancelGeneration : confirmAbortAndRun}
           onCancelConfirm={cancelActionConfirm}

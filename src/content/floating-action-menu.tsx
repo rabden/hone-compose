@@ -1,22 +1,21 @@
 import { type RefObject, type ReactNode, useRef, useState, useEffect, useMemo } from "react";
-import {
-  CornerDownLeft,
-  ChevronRight,
-  Palette,
-  Ruler,
-} from "lucide-react";
-import { HoneLogo } from "@/components/hone-logo";
+import { ChevronDown, ChevronLeft } from "lucide-react";
 import type { InferredSelection } from "./adapters";
 import { renderActionIcon } from "@/lib/action-icons";
 import type { ActionHandler } from "./actions";
-import { Button } from "@/components/ui/material-design-3-button";
-import { DotmSquare12 } from "@/components/ui/dotm-square-12";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
+import { GlassSurface } from "./liquid-glass";
+import { Orb } from "./orb";
+
+export type MenuView = "main" | "tone" | "length" | "menu";
 
 export type MenuItem =
   | { type: "action"; action: ActionHandler }
-  | { type: "accordion"; id: "tone" | "length"; label?: string };
+  | { type: "open_menu" }
+  | { type: "open_tone" }
+  | { type: "open_length" }
+  | { type: "back"; target: "main"; restoreFocusId?: "open_menu" | "open_tone" | "open_length" };
 
 interface ShortcutBadge {
   key: string;
@@ -31,25 +30,21 @@ export interface FloatingActionMenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
   top: number;
   left: number;
-  width: number;
   shortcut: ShortcutBadge | null;
   quickShortcut: ShortcutBadge | null;
   actions: ActionHandler[];
+  menuView: MenuView;
+  onSetMenuView: (view: MenuView, focusIdx?: number) => void;
   menuItems: MenuItem[];
   focusedActionIdx: number;
   onFocusAction: (idx: number) => void;
   onTriggerAction: (actionId: string, override?: InferredSelection, extraParams?: Record<string, string>) => void;
   hasAdapter: boolean;
-  // Accordion expanded states (lifted to parent)
   onMouseDownCapture: (e: React.MouseEvent) => void;
   onMouseDown: (e: React.MouseEvent) => void;
-  toneExpanded: boolean;
-  onSetToneExpanded: (val: boolean) => void;
-  lengthExpanded: boolean;
-  onSetLengthExpanded: (val: boolean) => void;
   getInferenceOverride: () => InferredSelection | undefined;
 
-  // New Generalized Card Props
+  // Card props (loading pill, result preview, diff)
   cardResultText?: string;
   cardDiff?: Array<{ type: "equal" | "add" | "remove"; value: string }> | null;
   isCardLoading?: boolean;
@@ -58,20 +53,43 @@ export interface FloatingActionMenuProps {
   onApplyCard?: () => void;
   onCancelCard?: () => void;
 
-  // New Inline Confirmation Props
+  // Inline confirmation props
   confirmState?: {
     action: string;
     actionLabel: string;
   } | null;
   onConfirmAction?: () => void;
   onCancelConfirm?: () => void;
+
   isCardOnly: boolean;
-  showCard?: boolean;
   pendingActionOverride?: { actionId: string; override?: InferredSelection } | null;
   onCancelPending?: () => void;
 }
 
-function formatShortcut(s: ShortcutBadge) {
+const COMPACT_BUILTIN_LABELS: Record<string, { matches: string[]; label: string }> = {
+  improve: { matches: ["improve writing"], label: "Improve" },
+  paraphrase: { matches: ["paraphrase text"], label: "Paraphrase" },
+  fix_spelling: {
+    matches: [
+      "fix spellings and grammer with ai",
+      "fix spelling and grammar with ai",
+      "fix spelling & grammar",
+    ],
+    label: "Spelling",
+  },
+};
+
+function getStripLabel(action: ActionHandler): string {
+  if (action.type === "builtin") {
+    const entry = COMPACT_BUILTIN_LABELS[action.id];
+    if (entry && entry.matches.includes(action.name.trim().toLowerCase())) {
+      return entry.label;
+    }
+  }
+  return action.name;
+}
+
+function formatShortcut(s: ShortcutBadge): string {
   const parts: string[] = [];
   if (s.meta) parts.push("⌘");
   if (s.ctrl) parts.push("⌃");
@@ -81,23 +99,62 @@ function formatShortcut(s: ShortcutBadge) {
   return parts.join("");
 }
 
+function PaletteIcon() {
+  return (
+    <svg
+      className="hone-pill-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+    </svg>
+  );
+}
+
+function RulerIcon() {
+  return (
+    <svg
+      className="hone-pill-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z" />
+      <path d="m14.5 12.5 2-2" />
+      <path d="m11.5 9.5 2-2" />
+      <path d="m8.5 6.5 2-2" />
+      <path d="m17.5 15.5 2-2" />
+    </svg>
+  );
+}
+
 export function FloatingActionMenu({
   menuRef,
   top,
   left,
-  width,
   shortcut,
   quickShortcut,
   actions,
+  menuView,
+  onSetMenuView,
   menuItems,
   focusedActionIdx,
   onFocusAction,
   onTriggerAction,
   hasAdapter,
-  toneExpanded,
-  onSetToneExpanded,
-  lengthExpanded,
-  onSetLengthExpanded,
   onMouseDownCapture,
   onMouseDown,
   getInferenceOverride,
@@ -112,542 +169,584 @@ export function FloatingActionMenu({
   onCancelConfirm,
   onCancelCard,
   isCardOnly,
-  showCard = true,
   pendingActionOverride = null,
   onCancelPending,
 }: FloatingActionMenuProps) {
   const override = getInferenceOverride();
-  const cardRef = useRef<HTMLDivElement>(null);
-  const textContentRef = useRef<HTMLDivElement>(null);
-  const leftColRef = useRef<HTMLDivElement>(null);
-
-  const [observedHeight, setObservedHeight] = useState<number | null>(null);
-  const leftColHeight: number | null = isCardOnly ? null : observedHeight;
-  const isGradePicker = pendingActionOverride?.actionId === "tone_reading_level";
-
-  useEffect(() => {
-    if (isCardOnly) return;
-
-    const leftCol = leftColRef.current;
-    if (!leftCol) return;
-
-    const updateLeftColHeight = () => {
-      const h = leftCol.scrollHeight || leftCol.offsetHeight;
-      setObservedHeight((prev) => (h > 0 && h !== prev ? h : prev));
-    };
-
-    updateLeftColHeight();
-
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateLeftColHeight);
-    ro.observe(leftCol);
-    return () => ro.disconnect();
-  }, [isCardOnly, actions.length]);
+  const menuScrollRef = useRef<HTMLDivElement>(null);
+  const [gradeValue, setGradeValue] = useState([6]);
 
   const primaryActions = useMemo(() => actions.filter((a) => a.category === "primary"), [actions]);
   const customActions = useMemo(() => actions.filter((a) => a.category === "custom"), [actions]);
   const toneActions = useMemo(() => actions.filter((a) => a.category === "tone"), [actions]);
   const lengthActions = useMemo(() => actions.filter((a) => a.category === "length"), [actions]);
 
-  const [gradeValue, setGradeValue] = useState([6]);
+  const hasExtraActions = customActions.length > 0;
+  const hasStripActions = primaryActions.length > 0 || toneActions.length > 0 || lengthActions.length > 0;
 
-  const handleTriggerAction = (id: string, ov?: InferredSelection) => {
-    onTriggerAction(id, ov);
+  const isGradePicker = pendingActionOverride?.actionId === "tone_reading_level";
+  const showLoadingPill = isCardLoading && !cardResultText && !confirmState && !isGradePicker && isCardOnly;
+  const showResultCard = !isGradePicker && !confirmState && !showLoadingPill && !!cardActionId && isCardOnly;
+  const isCardView = isGradePicker || !!confirmState || showResultCard;
+
+  const effectiveView: MenuView = !hasStripActions && hasExtraActions ? "menu" : menuView;
+  const isMenuListView = !isCardView && !showLoadingPill && hasAdapter && effectiveView === "menu";
+  const isCapsule = showLoadingPill || (!isCardView && !isMenuListView && !hasExtraActions);
+
+  const loadingText =
+    loadingActionId === "fix_spelling" ? "Checking spelling & grammar" : "Honing your text";
+
+  const canApply =
+    !isCardLoading &&
+    !!cardResultText &&
+    (!cardDiff || cardDiff.some((token) => token.type !== "equal"));
+
+  // Keep keyboard-focused row visible when scrolling long extra-actions lists.
+  useEffect(() => {
+    if (!isMenuListView) return;
+    const scroller = menuScrollRef.current;
+    if (!scroller) return;
+    const activeEl = scroller.querySelector<HTMLElement>(`[data-action-idx="${focusedActionIdx}"]`);
+    activeEl?.scrollIntoView({ block: "nearest" });
+  }, [isMenuListView, focusedActionIdx]);
+
+  const getFocusIdx = (predicate: (item: MenuItem) => boolean): number => {
+    return menuItems.findIndex(predicate);
   };
 
   const handleGradeSubmit = () => {
-    onTriggerAction("tone_reading_level", pendingActionOverride?.override || override, { grade_level: String(gradeValue[0]) });
+    onTriggerAction(
+      "tone_reading_level",
+      pendingActionOverride?.override || override,
+      { grade_level: String(gradeValue[0]) },
+    );
     onCancelPending?.();
   };
 
-  const getFocusIdx = (type: "action" | "accordion", id: string) => {
-    return menuItems.findIndex(
-      (item) =>
-        item.type === type &&
-        (type === "action"
-          ? (item as { type: "action"; action: ActionHandler }).action.id === id
-          : (item as { type: "accordion"; id: "tone" | "length" }).id === id)
-    );
+  const handleBackToMain = (restoreFocusId?: "open_menu" | "open_tone" | "open_length") => {
+    if (!hasStripActions) {
+      onSetMenuView("menu", 0);
+      return;
+    }
+    let idx = hasExtraActions ? 1 : 0;
+    if (restoreFocusId === "open_menu" && hasExtraActions) {
+      idx = 0;
+    } else if (restoreFocusId === "open_tone") {
+      idx = (hasExtraActions ? 1 : 0) + primaryActions.length;
+    } else if (restoreFocusId === "open_length") {
+      idx = (hasExtraActions ? 1 : 0) + primaryActions.length + (toneActions.length > 0 ? 1 : 0);
+    }
+    onSetMenuView("main", idx);
   };
 
+  const shellRole = showLoadingPill
+    ? "status"
+    : isCardView
+      ? "region"
+      : isMenuListView
+        ? "menu"
+        : "toolbar";
+
+  const shellAriaLabel = showLoadingPill
+    ? loadingText
+    : isGradePicker
+      ? "Target grade level"
+      : confirmState
+        ? "Confirm action"
+        : showResultCard
+          ? "AI suggestion preview"
+          : isMenuListView
+            ? "More Hone actions"
+            : "Hone compose quick actions";
+
+  const borderRadius = isCapsule ? 9999 : 15;
+  const surfaceWidth = isCardView ? "min(396px, calc(100vw - 16px))" : "fit-content";
+
   return (
-    <div
+    <GlassSurface
       ref={menuRef}
-      role="menu"
-      aria-label="Hone actions"
+      role={shellRole}
+      aria-label={shellAriaLabel}
+      aria-live={showLoadingPill ? "polite" : undefined}
+      width={surfaceWidth}
+      height="auto"
+      borderRadius={borderRadius}
+      tint="auto"
+      tintOpacity={0.56}
+      frost={10}
+      refraction={0.75}
+      depth={16}
+      dispersion={0.14}
+      saturation={1.25}
+      shine={0.9}
+      shadow={0.5}
+      elasticity={0.35}
+      interactive={!isCardView}
+      followPointer={true}
+      adaptive={true}
+      intro={false}
       onMouseDownCapture={onMouseDownCapture}
       onMouseDown={onMouseDown}
-      className="hone-surface hone-fade-in fixed flex flex-row items-start gap-3 p-2 antialiased select-none outline-none bg-background"
+      className={cn(
+        "hone-pill-shell hone-fade-in",
+        isCapsule && "is-capsule",
+        isMenuListView && "is-menu",
+        showLoadingPill && "is-loading",
+        isCardView && "is-result",
+      )}
       style={{
+        position: "fixed",
         top: `${top}px`,
         left: `${left}px`,
-        minWidth: !showCard
-          ? `${width + 16}px`
-          : isCardOnly
-          ? `${width + 16}px`
-          : `${width * 2 + 28}px`,
-        width: "max-content",
-        pointerEvents: "auto",
-        zIndex: 2147483646,
-        transition: "min-width 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
       }}
     >
-      {/* Left Column: Actions List — animates out to zero width in card-only mode */}
-      <div
-        ref={leftColRef}
-        className="flex flex-col gap-1 shrink-0"
-        style={{
-          width: isCardOnly ? "0px" : `${width}px`,
-          opacity: isCardOnly ? 0 : 1,
-          pointerEvents: isCardOnly ? "none" : "auto",
-          marginRight: isCardOnly ? "-12px" : "0px",
-          overflow: "hidden",
-          maxHeight: isCardOnly ? "0px" : "1000px",
-          transition:
-            "width 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), margin-right 0.3s cubic-bezier(0.4, 0, 0.2, 1), max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-        }}
-      >
-        <header className="flex items-center justify-between gap-2 px-2 pt-1.5 pb-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <HoneLogo size={16} alt="" className="opacity-90" />
-            <span className="text-xs font-semibold tracking-tight text-foreground">
-              Hone compose
+      {isGradePicker ? (
+        <div className="hone-pill-result-view">
+          <div className="flex flex-col gap-2">
+            <span
+              className="text-[10px] font-semibold uppercase tracking-widest"
+              style={{ color: "var(--hone-pill-text-muted)" }}
+            >
+              Target Grade Level
             </span>
+            <p
+              className="text-xs leading-relaxed"
+              style={{ color: "var(--hone-pill-text)" }}
+            >
+              Choose the reading grade level to rewrite the text to (Grade 1 to 12).
+            </p>
+            <div className="pt-7 pb-3 px-2">
+              <Slider
+                min={1}
+                max={12}
+                step={1}
+                value={gradeValue}
+                onValueChange={setGradeValue}
+                showTooltip
+                formatLabel={String}
+              />
+            </div>
+            <p
+              className="text-xs font-semibold text-center"
+              style={{ color: "var(--hone-pill-text-body)" }}
+            >
+              Currently targeting: Grade {gradeValue[0]}
+            </p>
           </div>
-          {shortcut?.key ? (
-            <span className="hone-kbd shrink-0 tabular-nums">
-              {formatShortcut(shortcut)}
-            </span>
-          ) : null}
-        </header>
-
-        {hasAdapter ? (
-          <>
-            {primaryActions.length > 0 && (
-              <div className="flex flex-col gap-0.5 px-0.5">
-                {primaryActions.map((item: ActionHandler, i: number) => (
-                  <MenuRow
-                    key={item.id}
-                    idx={i}
-                    focused={focusedActionIdx === i}
-                    isLoading={loadingActionId === item.id}
-                    icon={renderActionIcon(item.icon, {
-                      size: 14,
-                      color: item.type === "builtin" ? undefined : (item.color || "var(--foreground)"),
-                    })}
-                    label={item.name}
-                    shortcut={shortcut?.action === item.id ? shortcut : null}
-                    onFocus={() => onFocusAction(i)}
-                    onSelect={() => onTriggerAction(item.id, override)}
-                  />
-                ))}
-              </div>
-            )}
-
-            {customActions.length > 0 && (
-              <div className="flex flex-col gap-0.5 px-0.5">
-                {customActions.map((ca: ActionHandler) => {
-                  const idx = getFocusIdx("action", ca.id);
-                  const actionShortcut =
-                    quickShortcut?.action === ca.id ? quickShortcut : ca.shortcut;
-                  return (
-                    <MenuRow
-                      key={ca.id}
-                      idx={idx}
-                      focused={focusedActionIdx === idx}
-                      isLoading={loadingActionId === ca.id}
-                      icon={renderActionIcon(ca.icon, {
-                        size: 14,
-                        color: ca.color || "var(--foreground)",
-                      })}
-                      label={ca.name}
-                      shortcut={actionShortcut}
-                      onFocus={() => onFocusAction(idx)}
-                      onSelect={() => onTriggerAction(ca.id, override)}
-                    />
-                  );
-                })}
-              </div>
-            )}
-
-            {(toneActions.length > 0 || lengthActions.length > 0) && (
-              <div className="flex flex-col gap-0.5 px-0.5">
-                {toneActions.length > 0 && (
-                  <div className="flex flex-col">
-                    <button
-                      type="button"
-                      data-action-idx={getFocusIdx("accordion", "tone")}
-                      data-focused={focusedActionIdx === getFocusIdx("accordion", "tone") ? "true" : undefined}
-                      className="hone-menu-item flex items-center justify-between transition-colors"
-                      onMouseEnter={() => onFocusAction(getFocusIdx("accordion", "tone"))}
-                      onClick={() => onSetToneExpanded(!toneExpanded)}
-                    >
-                      <span className="flex items-center gap-2 pointer-events-none">
-                        <Palette className="w-3.5 h-3.5 text-foreground/80" />
-                        Tone
-                      </span>
-                      <ChevronRight
-                        className={cn(
-                          "w-3.5 h-3.5 text-muted-foreground transition-transform duration-200 pointer-events-none",
-                          toneExpanded && "rotate-90"
-                        )}
-                      />
-                    </button>
-                    
-                    <div
-                      className={cn(
-                        "grid grid-cols-2 gap-1 overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
-                        toneExpanded ? "max-h-[120px] opacity-100 mt-1" : "max-h-0 opacity-0"
-                      )}
-                    >
-                      {toneActions.map((item: ActionHandler) => {
-                        const idx = getFocusIdx("action", item.id);
-                        const isFocused = focusedActionIdx === idx;
-                        const isLoading = loadingActionId === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            data-action-idx={idx}
-                            data-focused={isFocused ? "true" : undefined}
-                            className="hone-tone-btn"
-                            onMouseEnter={() => onFocusAction(idx)}
-                            onClick={() => handleTriggerAction(item.id, override)}
-                          >
-                            {isLoading ? (
-                              <DotmSquare12 />
-                            ) : (
-                              renderActionIcon(item.icon, { size: 12, color: item.type === "builtin" ? undefined : (item.color || "var(--foreground)") })
-                            )}
-                            <span className="flex-1 truncate text-left">{item.name}</span>
-                            {isFocused && !isLoading && (
-                              <span className="hone-kbd shrink-0 flex items-center justify-center p-0.5 border-foreground/20 bg-foreground/10 text-foreground scale-90">
-                                <CornerDownLeft className="size-2.5 text-foreground" strokeWidth={3} />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {lengthActions.length > 0 && (
-                  <div className="flex flex-col mt-0.5">
-                    <button
-                      type="button"
-                      data-action-idx={getFocusIdx("accordion", "length")}
-                      data-focused={focusedActionIdx === getFocusIdx("accordion", "length") ? "true" : undefined}
-                      className="hone-menu-item flex items-center justify-between transition-colors"
-                      onMouseEnter={() => onFocusAction(getFocusIdx("accordion", "length"))}
-                      onClick={() => onSetLengthExpanded(!lengthExpanded)}
-                    >
-                      <span className="flex items-center gap-2 pointer-events-none">
-                        <Ruler className="w-3.5 h-3.5 text-foreground/80" />
-                        Length
-                      </span>
-                      <ChevronRight
-                        className={cn(
-                          "w-3.5 h-3.5 text-muted-foreground transition-transform duration-200 pointer-events-none",
-                          lengthExpanded && "rotate-90"
-                        )}
-                      />
-                    </button>
-                    
-                    <div
-                      className={cn(
-                        "grid grid-cols-2 gap-1 overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]",
-                        lengthExpanded ? "max-h-[60px] opacity-100 mt-1" : "max-h-0 opacity-0"
-                      )}
-                    >
-                      {lengthActions.map((item: ActionHandler) => {
-                        const idx = getFocusIdx("action", item.id);
-                        const isFocused = focusedActionIdx === idx;
-                        const isLoading = loadingActionId === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            data-action-idx={idx}
-                            data-focused={isFocused ? "true" : undefined}
-                            className="hone-tone-btn"
-                            onMouseEnter={() => onFocusAction(idx)}
-                            onClick={() => handleTriggerAction(item.id, override)}
-                          >
-                            {isLoading ? (
-                              <DotmSquare12 />
-                            ) : (
-                              renderActionIcon(item.icon, { size: 12, color: item.type === "builtin" ? undefined : (item.color || "var(--foreground)") })
-                            )}
-                            <span className="flex-1 truncate text-left">{item.name}</span>
-                            {isFocused && !isLoading && (
-                              <span className="hone-kbd shrink-0 flex items-center justify-center p-0.5 border-foreground/20 bg-foreground/10 text-foreground scale-90">
-                                <CornerDownLeft className="size-2.5 text-foreground" strokeWidth={3} />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </>
-        ) : (
-          <p className="px-3 py-2 text-center text-xs text-muted-foreground">
-            Text selected (read-only)
+          <div className="hone-pill-result-actions">
+            <button
+              type="button"
+              className="hone-pill-btn-cancel"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onCancelPending}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="hone-pill-btn-apply"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleGradeSubmit}
+            >
+              <span>Apply</span>
+              <span className="hone-pill-btn-apply-key" aria-hidden="true">↵</span>
+            </button>
+          </div>
+        </div>
+      ) : confirmState ? (
+        <div className="hone-pill-result-view">
+          <p className="hone-pill-result-body">
+            {confirmState.action === "cancel_generation"
+              ? "Are you sure you want to cancel the AI generation?"
+              : `An action is already running. Abort it and run "${confirmState.actionLabel}"?`}
           </p>
-        )}
-      </div>
-
-      {/* Right Column: Local Spellcheck & AI Preview Card */}
-      {showCard && (
-        <div
-          ref={cardRef}
-          className="flex flex-col rounded-lg border border-border/80 bg-card relative overflow-hidden"
-          style={{
-            position: "relative",
-            flexShrink: 0,
-            width: "100%",
-            minWidth: `${width}px`,
-            maxWidth: isCardOnly ? "480px" : `${width}px`,
-            height: !isCardOnly && leftColHeight ? `${leftColHeight}px` : "auto",
-            maxHeight: isCardOnly
-              ? "480px"
-              : leftColHeight
-              ? `${leftColHeight}px`
-              : "320px",
-            transition:
-              "min-width 0.3s cubic-bezier(0.4, 0, 0.2, 1), max-width 0.3s cubic-bezier(0.4, 0, 0.2, 1), max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-          }}
-        >
-          {isGradePicker ? (
-            <div className="flex-1 flex flex-col justify-between h-full p-3 select-none animate-in fade-in duration-300">
-              <div className="flex flex-col gap-2">
-                <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-widest">
-                  Target Grade Level
+          <div className="hone-pill-result-actions">
+            <button
+              type="button"
+              className="hone-pill-btn-cancel"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onCancelConfirm}
+            >
+              No
+            </button>
+            <button
+              type="button"
+              className="hone-pill-btn-apply"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onConfirmAction}
+            >
+              <span>Yes</span>
+              <span className="hone-pill-btn-apply-key" aria-hidden="true">↵</span>
+            </button>
+          </div>
+        </div>
+      ) : showLoadingPill ? (
+        <div className="hone-pill-loading-view">
+          <span aria-hidden="true" className="inline-flex shrink-0">
+            <Orb variant="G5" size={20} />
+          </span>
+          <span className="hone-pill-loading-text">{loadingText}</span>
+        </div>
+      ) : showResultCard ? (
+        <div className="hone-pill-result-view">
+          <div className="hone-pill-result-body">
+            {cardDiff && cardDiff.length > 0 ? (
+              cardDiff.length > 1 || cardDiff[0].type !== "equal" ? (
+                <span>
+                  {cardDiff.map((token, i) => {
+                    if (token.type === "remove") {
+                      return (
+                        <span key={i} className="hone-pill-diff-del">
+                          {token.value}
+                        </span>
+                      );
+                    }
+                    if (token.type === "add") {
+                      return (
+                        <span key={i} className="hone-pill-diff-add">
+                          {token.value}
+                        </span>
+                      );
+                    }
+                    return <span key={i}>{token.value}</span>;
+                  })}
                 </span>
-                <p className="text-xs text-muted-foreground/75 leading-relaxed">
-                  Choose the reading grade level to rewrite the text to (Grade 1 to 12).
-                </p>
-                <div className="pt-8 pb-4 px-2">
-                  <Slider
-                    min={1}
-                    max={12}
-                    step={1}
-                    value={gradeValue}
-                    onValueChange={setGradeValue}
-                    showTooltip
-                    formatLabel={String}
-                  />
-                </div>
-                <p className="text-xs font-semibold text-foreground text-center mt-1">
-                  Currently targeting: <span className="text-primary font-bold">Grade {gradeValue[0]}</span>
-                </p>
-              </div>
-              <div className="flex items-center justify-end gap-1.5 pt-2 mt-auto">
-                <Button
+              ) : (
+                <span className="hone-pill-muted-note">
+                  {cardActionId === "fix_spelling"
+                    ? "No spelling or grammar errors detected. Text is perfect!"
+                    : "AI response matches original text. No changes needed."}
+                </span>
+              )
+            ) : cardResultText ? (
+              <span>{cardResultText}</span>
+            ) : (
+              <span className="hone-pill-muted-note">
+                No spelling or grammar errors detected. Text is perfect!
+              </span>
+            )}
+          </div>
+          <div className="hone-pill-result-actions">
+            <button
+              type="button"
+              className="hone-pill-btn-cancel"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onCancelCard}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="hone-pill-btn-apply"
+              disabled={!canApply}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onApplyCard}
+            >
+              {isCardLoading ? (
+                <span aria-hidden="true" className="inline-flex shrink-0">
+                  <Orb variant="G5" size={14} />
+                </span>
+              ) : null}
+              <span>Apply</span>
+              {!isCardLoading && (
+                <span className="hone-pill-btn-apply-key" aria-hidden="true">
+                  {isCardOnly ? "↵" : "Alt+↵"}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      ) : !hasAdapter ? (
+        <div className="hone-pill-group px-2 py-1">
+          <span className="hone-pill-sub-label">Text selected (read-only)</span>
+        </div>
+      ) : effectiveView === "menu" ? (
+        <div className="hone-pill-menu-view">
+          <div className="hone-pill-menu-header">
+            <div className="hone-pill-menu-header-left">
+              {hasStripActions && (
+                <button
                   type="button"
-                  variant="ghost"
-                  noMorph
-                  className="h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={onCancelPending}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  noMorph
-                  className="h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3 select-none cursor-pointer"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={handleGradeSubmit}
-                >
-                  <CornerDownLeft className="size-2.5" strokeWidth={3} />
-                  Apply
-                </Button>
-              </div>
-            </div>
-          ) : confirmState ? (
-            <div className="flex-1 flex flex-col justify-between h-full p-3">
-              <p className="text-xs leading-relaxed text-foreground font-medium">
-                {confirmState.action === "cancel_generation"
-                  ? "Are you sure you want to cancel the AI generation?"
-                  : `An action is already running. Abort it and run "${confirmState.actionLabel}"?`}
-              </p>
-              <div className="flex items-center justify-end gap-1.5 pt-2 mt-auto">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  noMorph
-                  className="h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={onCancelConfirm}
-                >
-                  No
-                </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  noMorph
-                  className="h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3 select-none cursor-pointer"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={onConfirmAction}
-                >
-                  <CornerDownLeft className="size-2.5" strokeWidth={3} />
-                  Yes
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div
-                ref={textContentRef}
-                className="overflow-y-auto text-xs leading-normal select-text whitespace-pre-wrap"
-                style={{
-                  fontFamily: '"Geist Variable", system-ui, sans-serif',
-                  height: "100%",
-                  width: "100%",
-                  padding: "12px 12px 40px 12px",
-                }}
-              >
-                {isCardLoading && !cardResultText ? (
-                  <span className="text-muted-foreground italic inline-flex items-center gap-2">
-                    <DotmSquare12 />
-                    {loadingActionId === "fix_spelling"
-                      ? "Checking for spelling and grammar errors..."
-                      : "Honing your text..."}
-                  </span>
-                ) : cardDiff && cardDiff.length > 0 ? (
-                  (cardDiff.length > 1 || cardDiff[0].type !== "equal") ? (
-                    <div className="font-medium">
-                      {cardDiff.map((token, i) => {
-                        if (token.type === "remove") {
-                          return (
-                            <span
-                              key={i}
-                              className="bg-destructive/15 text-destructive line-through px-0.5 rounded mx-0.5 font-medium"
-                            >
-                              {token.value}
-                            </span>
-                          );
-                        } else if (token.type === "add") {
-                          return (
-                            <span
-                              key={i}
-                              className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold px-0.5 rounded mx-0.5"
-                            >
-                              {token.value}
-                            </span>
-                          );
-                        }
-                        return (
-                          <span key={i} className="text-foreground/90 font-normal">
-                            {token.value}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <span className="text-muted-foreground/80 italic">
-                      {cardActionId === "fix_spelling"
-                        ? "No spelling or grammar errors detected. Text is perfect!"
-                        : "AI response matches original text. No changes needed."}
-                    </span>
-                  )
-                ) : cardResultText ? (
-                  <div className="text-foreground/90 font-medium whitespace-pre-wrap">
-                    {cardResultText}
-                  </div>
-                ) : (
-                  <span className="text-muted-foreground/80 italic">
-                    No spelling or grammar errors detected. Text is perfect!
-                  </span>
-                )}
-              </div>
-
-              {/* Floating buttons overlay */}
-              <div
-                className="absolute bottom-1 right-1 flex items-center justify-end gap-1"
-                style={{
-                  zIndex: 10,
-                  background: "transparent",
-                  backdropFilter: "none",
-                  padding: "0",
-                  border: "none",
-                }}
-              >
-                {isCardOnly && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    noMorph
-                    className="h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3 text-muted-foreground hover:text-foreground"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={onCancelCard}
-                  >
-                    Cancel
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  variant="default"
-                  noMorph
-                  disabled={
-                    !!(isCardLoading ||
-                      !cardResultText ||
-                      (cardDiff &&
-                        cardDiff.length === 1 &&
-                        cardDiff[0].type === "equal"))
+                  data-action-idx={getFocusIdx((item) => item.type === "back")}
+                  data-focused={
+                    focusedActionIdx === getFocusIdx((item) => item.type === "back")
+                      ? "true"
+                      : undefined
                   }
-                  className={cn(
-                    "h-6 rounded-full px-2.5 text-[10px] font-medium gap-1 [&_svg]:size-3 select-none cursor-pointer transition hover:opacity-90 disabled:opacity-50 disabled:pointer-events-none"
-                  )}
+                  className="hone-pill-circle-btn"
+                  aria-label="Back to main strip"
+                  title="Back"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={onApplyCard}
+                  onMouseEnter={() => {
+                    const idx = getFocusIdx((item) => item.type === "back");
+                    if (idx >= 0) onFocusAction(idx);
+                  }}
+                  onClick={() => handleBackToMain("open_menu")}
                 >
-                  <span>Apply</span>
-                  <div className="flex items-center gap-0.5 ml-1">
-                    {!isCardOnly && (
-                      <span
-                        className="hone-kbd shrink-0 tabular-nums text-[9px] scale-90"
-                        style={{
-                          color: "var(--primary-foreground)",
-                          borderColor: "color-mix(in oklch, var(--primary-foreground) 20%, transparent)",
-                          backgroundColor: "color-mix(in oklch, var(--primary-foreground) 10%, transparent)",
-                        }}
-                      >
-                        Alt
-                      </span>
-                    )}
-                    <span
-                      className="hone-kbd shrink-0 tabular-nums text-[9px] scale-90 flex items-center justify-center p-0.5"
-                      style={{
-                        color: "var(--primary-foreground)",
-                        borderColor: "color-mix(in oklch, var(--primary-foreground) 20%, transparent)",
-                        backgroundColor: "color-mix(in oklch, var(--primary-foreground) 10%, transparent)",
-                      }}
-                    >
-                      <CornerDownLeft className="size-2.5" strokeWidth={3} />
-                    </span>
-                  </div>
-                </Button>
-              </div>
-            </>
+                  <ChevronLeft className="size-3" strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+              <span className="hone-pill-menu-title">
+                {hasStripActions ? "Back" : "More actions"}
+              </span>
+            </div>
+            {shortcut?.key ? (
+              <span className="hone-pill-kbd tabular-nums">
+                {formatShortcut(shortcut)}
+              </span>
+            ) : null}
+          </div>
+
+          <div ref={menuScrollRef} className="hone-pill-menu-scroll">
+            {customActions.map((ca) => {
+              const idx = getFocusIdx(
+                (item) => item.type === "action" && item.action.id === ca.id,
+              );
+              const isFocused = focusedActionIdx === idx;
+              const actionShortcut =
+                quickShortcut?.action === ca.id ? quickShortcut : ca.shortcut;
+              return (
+                <MenuListRow
+                  key={ca.id}
+                  idx={idx}
+                  focused={isFocused}
+                  icon={renderActionIcon(ca.icon, {
+                    size: 11.5,
+                    color: ca.color || undefined,
+                  })}
+                  label={ca.name}
+                  shortcut={actionShortcut}
+                  onFocus={() => {
+                    if (idx >= 0) onFocusAction(idx);
+                  }}
+                  onSelect={() => onTriggerAction(ca.id, override)}
+                />
+              );
+            })}
+          </div>
+        </div>
+      ) : effectiveView === "tone" ? (
+        <div className="hone-pill-group">
+          <button
+            type="button"
+            data-action-idx={getFocusIdx((item) => item.type === "back")}
+            data-focused={
+              focusedActionIdx === getFocusIdx((item) => item.type === "back")
+                ? "true"
+                : undefined
+            }
+            className="hone-pill-circle-btn"
+            aria-label="Back to main strip"
+            title="Back"
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => {
+              const idx = getFocusIdx((item) => item.type === "back");
+              if (idx >= 0) onFocusAction(idx);
+            }}
+            onClick={() => handleBackToMain("open_tone")}
+          >
+            <ChevronLeft className="size-3" strokeWidth={2} aria-hidden="true" />
+          </button>
+          <span className="hone-pill-sub-label">Tone</span>
+          {toneActions.map((item) => {
+            const idx = getFocusIdx(
+              (m) => m.type === "action" && m.action.id === item.id,
+            );
+            const isFocused = focusedActionIdx === idx;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-action-idx={idx}
+                data-focused={isFocused ? "true" : undefined}
+                title={item.description || item.name}
+                className="hone-pill-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => {
+                  if (idx >= 0) onFocusAction(idx);
+                }}
+                onClick={() => onTriggerAction(item.id, override)}
+              >
+                {item.type !== "builtin" && (
+                  <span className="hone-pill-icon">
+                    {renderActionIcon(item.icon, {
+                      size: 11.5,
+                      color: item.color || undefined,
+                    })}
+                  </span>
+                )}
+                <span>{item.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : effectiveView === "length" ? (
+        <div className="hone-pill-group">
+          <button
+            type="button"
+            data-action-idx={getFocusIdx((item) => item.type === "back")}
+            data-focused={
+              focusedActionIdx === getFocusIdx((item) => item.type === "back")
+                ? "true"
+                : undefined
+            }
+            className="hone-pill-circle-btn"
+            aria-label="Back to main strip"
+            title="Back"
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => {
+              const idx = getFocusIdx((item) => item.type === "back");
+              if (idx >= 0) onFocusAction(idx);
+            }}
+            onClick={() => handleBackToMain("open_length")}
+          >
+            <ChevronLeft className="size-3" strokeWidth={2} aria-hidden="true" />
+          </button>
+          <span className="hone-pill-sub-label">Length</span>
+          {lengthActions.map((item) => {
+            const idx = getFocusIdx(
+              (m) => m.type === "action" && m.action.id === item.id,
+            );
+            const isFocused = focusedActionIdx === idx;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-action-idx={idx}
+                data-focused={isFocused ? "true" : undefined}
+                title={item.description || item.name}
+                className="hone-pill-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => {
+                  if (idx >= 0) onFocusAction(idx);
+                }}
+                onClick={() => onTriggerAction(item.id, override)}
+              >
+                <span className="hone-pill-icon">
+                  {renderActionIcon(item.icon, {
+                    size: 11.5,
+                    color: item.type === "builtin" ? undefined : item.color || undefined,
+                  })}
+                </span>
+                <span>{item.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="hone-pill-group">
+          {hasExtraActions && (
+            <button
+              type="button"
+              data-action-idx={getFocusIdx((item) => item.type === "open_menu")}
+              data-focused={
+                focusedActionIdx === getFocusIdx((item) => item.type === "open_menu")
+                  ? "true"
+                  : undefined
+              }
+              aria-expanded={false}
+              aria-haspopup="menu"
+              aria-label="Open full actions menu"
+              title="More actions"
+              className="hone-pill-circle-btn hone-pill-accordion-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => {
+                const idx = getFocusIdx((item) => item.type === "open_menu");
+                if (idx >= 0) onFocusAction(idx);
+              }}
+              onClick={() => onSetMenuView("menu", hasStripActions ? 1 : 0)}
+            >
+              <ChevronDown className="size-[11px]" strokeWidth={2.2} aria-hidden="true" />
+            </button>
+          )}
+
+          {primaryActions.map((item) => {
+            const idx = getFocusIdx(
+              (m) => m.type === "action" && m.action.id === item.id,
+            );
+            const isFocused = focusedActionIdx === idx;
+            const label = getStripLabel(item);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-action-idx={idx}
+                data-focused={isFocused ? "true" : undefined}
+                title={item.name}
+                className="hone-pill-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => {
+                  if (idx >= 0) onFocusAction(idx);
+                }}
+                onClick={() => onTriggerAction(item.id, override)}
+              >
+                <span className="hone-pill-icon">
+                  {renderActionIcon(item.icon, {
+                    size: 11.5,
+                    color: item.type === "builtin" ? undefined : item.color || undefined,
+                  })}
+                </span>
+                <span>{label}</span>
+              </button>
+            );
+          })}
+
+          {toneActions.length > 0 && (
+            <button
+              type="button"
+              data-action-idx={getFocusIdx((item) => item.type === "open_tone")}
+              data-focused={
+                focusedActionIdx === getFocusIdx((item) => item.type === "open_tone")
+                  ? "true"
+                  : undefined
+              }
+              aria-expanded={false}
+              className="hone-pill-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => {
+                const idx = getFocusIdx((item) => item.type === "open_tone");
+                if (idx >= 0) onFocusAction(idx);
+              }}
+              onClick={() => onSetMenuView("tone", 1)}
+            >
+              <PaletteIcon />
+              <span>Tone</span>
+              <ChevronDown className="hone-pill-chevron" strokeWidth={2} aria-hidden="true" />
+            </button>
+          )}
+
+          {lengthActions.length > 0 && (
+            <button
+              type="button"
+              data-action-idx={getFocusIdx((item) => item.type === "open_length")}
+              data-focused={
+                focusedActionIdx === getFocusIdx((item) => item.type === "open_length")
+                  ? "true"
+                  : undefined
+              }
+              aria-expanded={false}
+              className="hone-pill-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => {
+                const idx = getFocusIdx((item) => item.type === "open_length");
+                if (idx >= 0) onFocusAction(idx);
+              }}
+              onClick={() => onSetMenuView("length", 1)}
+            >
+              <RulerIcon />
+              <span>Length</span>
+              <ChevronDown className="hone-pill-chevron" strokeWidth={2} aria-hidden="true" />
+            </button>
           )}
         </div>
       )}
-    </div>
+    </GlassSurface>
   );
 }
 
-
-function MenuRow({
+function MenuListRow({
   idx,
   focused,
-  isLoading,
   icon,
   label,
   shortcut,
@@ -656,7 +755,6 @@ function MenuRow({
 }: {
   idx: number;
   focused: boolean;
-  isLoading?: boolean;
   icon: ReactNode;
   label: string;
   shortcut?: {
@@ -675,24 +773,21 @@ function MenuRow({
       role="menuitem"
       data-action-idx={idx}
       data-focused={focused ? "true" : undefined}
-      className="hone-menu-item"
+      className="hone-pill-menu-row"
+      onMouseDown={(e) => e.preventDefault()}
       onMouseEnter={onFocus}
       onClick={onSelect}
     >
-      <span className="hone-menu-item-icon">
-        {isLoading ? (
-          <DotmSquare12 />
-        ) : (
-          icon
-        )}
+      <span className="hone-pill-menu-row-left">
+        <span className="hone-pill-icon">{icon}</span>
+        <span className="truncate">{label}</span>
       </span>
-      <span className="truncate flex-1">{label}</span>
       {focused ? (
-        <span className="hone-kbd shrink-0 flex items-center justify-center p-0.5 ml-1 border-foreground/20 bg-foreground/10 text-foreground scale-90">
-          <CornerDownLeft className="size-2.5 text-foreground" strokeWidth={3} />
+        <span className="hone-pill-kbd hone-pill-kbd-return" aria-hidden="true">
+          ↵
         </span>
-      ) : shortcut ? (
-        <span className="hone-kbd shrink-0 tabular-nums text-[9px]">
+      ) : shortcut?.key ? (
+        <span className="hone-pill-kbd tabular-nums">
           {formatShortcut(shortcut)}
         </span>
       ) : null}

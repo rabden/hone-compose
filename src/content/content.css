@@ -34,6 +34,7 @@
     --input: oklch(0.762152 0.014090 263.0125);
     --ring: oklch(0.484162 0.075260 246.5208);
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--foreground);
     color-scheme: light;
     cursor: default;
 }
@@ -221,6 +222,803 @@
 
 .hone-tone-btn:active {
     transform: scale(0.98);
+}
+
+/* ── Pill Strip Floating Action Menu (Liquid Glass + Adaptive Ink) ── */
+.hone-pill-shell {
+    --hone-pill-bg: rgba(248, 249, 252, 0.68);
+    --hone-pill-text: #3F454D;
+    --hone-pill-text-active: #111318;
+    --hone-pill-text-body: #181A1F;
+    --hone-pill-text-muted: #6B7280;
+    --hone-pill-icon: #5C6470;
+    --hone-pill-icon-active: #111318;
+    --hone-pill-chevron: #6B7280;
+    --hone-pill-chevron-active: #1F2937;
+    --hone-pill-hover-bg: rgba(15, 23, 42, 0.08);
+    --hone-pill-circle-bg: rgba(15, 23, 42, 0.06);
+    --hone-pill-circle-hover-bg: rgba(15, 23, 42, 0.12);
+    --hone-pill-circle-fg: #4B5563;
+    --hone-pill-circle-hover-fg: #111318;
+    --hone-pill-kbd-fg: #4B5563;
+    --hone-pill-kbd-bg: rgba(15, 23, 42, 0.04);
+    --hone-pill-kbd-border: rgba(15, 23, 42, 0.14);
+    --hone-pill-rim-top: rgba(255, 255, 255, 0.72);
+    --hone-pill-rim-mid: rgba(15, 23, 42, 0.06);
+    --hone-pill-rim-bottom: rgba(15, 23, 42, 0.14);
+    --hone-pill-sheen-top: rgba(255, 255, 255, 0.24);
+    --hone-pill-sheen-bottom: rgba(15, 23, 42, 0.03);
+    --hone-pill-scrollbar: rgba(15, 23, 42, 0.28);
+    --hone-pill-diff-del-bg: rgba(220, 38, 38, 0.14);
+    --hone-pill-diff-del-fg: #B91C1C;
+    --hone-pill-diff-add-bg: rgba(16, 185, 129, 0.16);
+    --hone-pill-diff-add-fg: #047857;
+    --hone-pill-cancel-fg: #4B5563;
+    --hone-pill-cancel-hover-bg: rgba(15, 23, 42, 0.07);
+    --hone-pill-apply-bg: #1E293B;
+    --hone-pill-apply-hover-bg: #0F172A;
+    --hone-pill-apply-fg: #F8FAFC;
+    --hone-pill-apply-key-bg: rgba(255, 255, 255, 0.16);
+    --hone-pill-apply-key-fg: #E2E8F0;
+    --hone-pill-focus-ring: rgba(37, 99, 235, 0.65);
+
+    position: fixed;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 15px;
+    padding: 4px;
+    width: fit-content;
+    max-width: min(418px, calc(100vw - 16px));
+    height: auto;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    color: var(--hone-pill-text-body);
+    user-select: none;
+    outline: none;
+    pointer-events: auto;
+    z-index: 2147483646;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .hone-pill-shell {
+        transition:
+            width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+            border-radius 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+            padding 0.2s ease;
+    }
+}
+
+/* Dark theme defaults (mirrors prototype palette) */
+@media (prefers-color-scheme: dark) {
+    .hone-pill-shell {
+        --hone-pill-bg: rgba(28, 30, 35, 0.56);
+        --hone-pill-text: #B8BDC2;
+        --hone-pill-text-active: #F3F4F6;
+        --hone-pill-text-body: #E5E7EB;
+        --hone-pill-text-muted: #7D848C;
+        --hone-pill-icon: #9CA3AF;
+        --hone-pill-icon-active: #E5E7EB;
+        --hone-pill-chevron: #7D848C;
+        --hone-pill-chevron-active: #D1D5DB;
+        --hone-pill-hover-bg: rgba(255, 255, 255, 0.09);
+        --hone-pill-circle-bg: rgba(255, 255, 255, 0.06);
+        --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.13);
+        --hone-pill-circle-fg: #9CA3AF;
+        --hone-pill-circle-hover-fg: #F3F4F6;
+        --hone-pill-kbd-fg: #9CA3AF;
+        --hone-pill-kbd-bg: rgba(255, 255, 255, 0.04);
+        --hone-pill-kbd-border: rgba(255, 255, 255, 0.12);
+        --hone-pill-rim-top: rgba(255, 255, 255, 0.22);
+        --hone-pill-rim-mid: rgba(255, 255, 255, 0.025);
+        --hone-pill-rim-bottom: rgba(255, 255, 255, 0.12);
+        --hone-pill-sheen-top: rgba(255, 255, 255, 0.055);
+        --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.032);
+        --hone-pill-scrollbar: rgba(255, 255, 255, 0.22);
+        --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.28);
+        --hone-pill-diff-del-fg: #F2A2A2;
+        --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.34);
+        --hone-pill-diff-add-fg: #5CE0A0;
+        --hone-pill-cancel-fg: #9CA3AF;
+        --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.07);
+        --hone-pill-apply-bg: #BDD6F2;
+        --hone-pill-apply-hover-bg: #CFE2F7;
+        --hone-pill-apply-fg: #141B24;
+        --hone-pill-apply-key-bg: rgba(20, 27, 36, 0.12);
+        --hone-pill-apply-key-fg: #1E293B;
+        --hone-pill-focus-ring: rgba(189, 214, 242, 0.8);
+    }
+}
+
+.ai-assistant-shadow-root.dark .hone-pill-shell,
+.hone-pill-shell[data-ink="light"] {
+    --hone-pill-bg: rgba(28, 30, 35, 0.56);
+    --hone-pill-text: #B8BDC2;
+    --hone-pill-text-active: #F3F4F6;
+    --hone-pill-text-body: #E5E7EB;
+    --hone-pill-text-muted: #7D848C;
+    --hone-pill-icon: #9CA3AF;
+    --hone-pill-icon-active: #E5E7EB;
+    --hone-pill-chevron: #7D848C;
+    --hone-pill-chevron-active: #D1D5DB;
+    --hone-pill-hover-bg: rgba(255, 255, 255, 0.09);
+    --hone-pill-circle-bg: rgba(255, 255, 255, 0.06);
+    --hone-pill-circle-hover-bg: rgba(255, 255, 255, 0.13);
+    --hone-pill-circle-fg: #9CA3AF;
+    --hone-pill-circle-hover-fg: #F3F4F6;
+    --hone-pill-kbd-fg: #9CA3AF;
+    --hone-pill-kbd-bg: rgba(255, 255, 255, 0.04);
+    --hone-pill-kbd-border: rgba(255, 255, 255, 0.12);
+    --hone-pill-rim-top: rgba(255, 255, 255, 0.22);
+    --hone-pill-rim-mid: rgba(255, 255, 255, 0.025);
+    --hone-pill-rim-bottom: rgba(255, 255, 255, 0.12);
+    --hone-pill-sheen-top: rgba(255, 255, 255, 0.055);
+    --hone-pill-sheen-bottom: rgba(255, 255, 255, 0.032);
+    --hone-pill-scrollbar: rgba(255, 255, 255, 0.22);
+    --hone-pill-diff-del-bg: rgba(190, 58, 58, 0.28);
+    --hone-pill-diff-del-fg: #F2A2A2;
+    --hone-pill-diff-add-bg: rgba(24, 134, 86, 0.34);
+    --hone-pill-diff-add-fg: #5CE0A0;
+    --hone-pill-cancel-hover-bg: rgba(255, 255, 255, 0.07);
+    --hone-pill-apply-bg: #BDD6F2;
+    --hone-pill-apply-hover-bg: #CFE2F7;
+    --hone-pill-apply-fg: #141B24;
+    --hone-pill-apply-key-bg: rgba(20, 27, 36, 0.12);
+    --hone-pill-apply-key-fg: #1E293B;
+    --hone-pill-focus-ring: rgba(189, 214, 242, 0.8);
+}
+
+/* Override back to crisp dark ink when GlassSurface detects a light webpage behind the pill */
+.ai-assistant-shadow-root.dark .hone-pill-shell[data-ink="dark"],
+.hone-pill-shell[data-ink="dark"] {
+    --hone-pill-bg: rgba(248, 249, 252, 0.68);
+    --hone-pill-text: #3F454D;
+    --hone-pill-text-active: #111318;
+    --hone-pill-text-body: #181A1F;
+    --hone-pill-text-muted: #6B7280;
+    --hone-pill-icon: #5C6470;
+    --hone-pill-icon-active: #111318;
+    --hone-pill-chevron: #6B7280;
+    --hone-pill-chevron-active: #1F2937;
+    --hone-pill-hover-bg: rgba(15, 23, 42, 0.08);
+    --hone-pill-circle-bg: rgba(15, 23, 42, 0.06);
+    --hone-pill-circle-hover-bg: rgba(15, 23, 42, 0.12);
+    --hone-pill-circle-fg: #4B5563;
+    --hone-pill-circle-hover-fg: #111318;
+    --hone-pill-kbd-fg: #4B5563;
+    --hone-pill-kbd-bg: rgba(15, 23, 42, 0.04);
+    --hone-pill-kbd-border: rgba(15, 23, 42, 0.14);
+    --hone-pill-rim-top: rgba(255, 255, 255, 0.72);
+    --hone-pill-rim-mid: rgba(15, 23, 42, 0.06);
+    --hone-pill-rim-bottom: rgba(15, 23, 42, 0.14);
+    --hone-pill-sheen-top: rgba(255, 255, 255, 0.24);
+    --hone-pill-sheen-bottom: rgba(15, 23, 42, 0.03);
+    --hone-pill-scrollbar: rgba(15, 23, 42, 0.28);
+    --hone-pill-diff-del-bg: rgba(220, 38, 38, 0.14);
+    --hone-pill-diff-del-fg: #B91C1C;
+    --hone-pill-diff-add-bg: rgba(16, 185, 129, 0.16);
+    --hone-pill-diff-add-fg: #047857;
+    --hone-pill-cancel-hover-bg: rgba(15, 23, 42, 0.07);
+    --hone-pill-apply-bg: #1E293B;
+    --hone-pill-apply-hover-bg: #0F172A;
+    --hone-pill-apply-fg: #F8FAFC;
+    --hone-pill-apply-key-bg: rgba(255, 255, 255, 0.16);
+    --hone-pill-apply-key-fg: #E2E8F0;
+    --hone-pill-focus-ring: rgba(37, 99, 235, 0.65);
+}
+
+.hone-pill-shell::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 0.75px;
+    background: linear-gradient(
+        180deg,
+        var(--hone-pill-rim-top) 0%,
+        var(--hone-pill-rim-mid) 22%,
+        transparent 45%,
+        transparent 55%,
+        var(--hone-pill-rim-mid) 78%,
+        var(--hone-pill-rim-bottom) 100%
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.hone-pill-shell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background:
+        radial-gradient(110% 34% at 50% 0%, var(--hone-pill-sheen-top) 0%, transparent 70%),
+        radial-gradient(110% 34% at 50% 100%, var(--hone-pill-sheen-bottom) 0%, transparent 70%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+@media (forced-colors: active) {
+    .hone-pill-shell {
+        border: 1px solid CanvasText;
+        background: Canvas;
+        color: CanvasText;
+    }
+    .hone-pill-shell::before,
+    .hone-pill-shell::after {
+        display: none;
+    }
+}
+
+.hone-pill-shell.is-capsule {
+    border-radius: 9999px;
+}
+
+.hone-pill-shell.is-menu {
+    min-width: 210px;
+    max-width: min(418px, calc(100vw - 16px));
+    align-items: stretch;
+    border-radius: 15px;
+    padding: 4px;
+}
+
+.hone-pill-shell.is-loading {
+    min-width: 0;
+    border-radius: 9999px;
+    padding: 5px 14px 5px 6px;
+}
+
+.hone-pill-shell.is-result {
+    max-width: min(418px, calc(100vw - 16px));
+    align-items: stretch;
+    border-radius: 15px;
+    padding: 12px 14px 10px 14px;
+}
+
+.hone-pill-group {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+}
+
+.hone-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 22px;
+    padding: 4px 7px;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: var(--hone-pill-text);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.hone-pill-btn:focus-visible,
+.hone-pill-circle-btn:focus-visible,
+.hone-pill-menu-row:focus-visible,
+.hone-pill-btn-cancel:focus-visible,
+.hone-pill-btn-apply:focus-visible {
+    outline: 2px solid var(--hone-pill-focus-ring);
+    outline-offset: 1px;
+}
+
+@media (hover: hover) {
+    .hone-pill-btn:hover {
+        background: var(--hone-pill-hover-bg);
+        color: var(--hone-pill-text-active);
+    }
+    .hone-pill-btn:hover .hone-pill-icon {
+        color: var(--hone-pill-icon-active);
+    }
+    .hone-pill-btn:hover .hone-pill-chevron {
+        color: var(--hone-pill-chevron-active);
+    }
+    .hone-pill-circle-btn:hover {
+        background: var(--hone-pill-circle-hover-bg);
+        color: var(--hone-pill-circle-hover-fg);
+    }
+    .hone-pill-menu-row:hover {
+        background: var(--hone-pill-hover-bg);
+        color: var(--hone-pill-text-active);
+    }
+    .hone-pill-menu-row:hover .hone-pill-icon {
+        color: var(--hone-pill-icon-active);
+    }
+    .hone-pill-menu-row:hover .hone-pill-kbd-return {
+        opacity: 1;
+    }
+    .hone-pill-btn-cancel:hover {
+        color: var(--hone-pill-text-active);
+        background: var(--hone-pill-cancel-hover-bg);
+    }
+    .hone-pill-btn-apply:hover:not(:disabled) {
+        background: var(--hone-pill-apply-hover-bg);
+    }
+}
+
+.hone-pill-btn[data-focused="true"] {
+    background: var(--hone-pill-hover-bg);
+    color: var(--hone-pill-text-active);
+}
+
+.hone-pill-btn[data-focused="true"] .hone-pill-icon {
+    color: var(--hone-pill-icon-active);
+}
+
+.hone-pill-btn[data-focused="true"] .hone-pill-chevron {
+    color: var(--hone-pill-chevron-active);
+}
+
+.hone-pill-icon {
+    width: 11.5px;
+    height: 11.5px;
+    color: var(--hone-pill-icon);
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: color 0.12s ease;
+}
+
+.hone-pill-chevron {
+    width: 10px;
+    height: 10px;
+    color: var(--hone-pill-chevron);
+    margin-left: -1px;
+    flex-shrink: 0;
+    transition: color 0.12s ease;
+}
+
+.hone-pill-circle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    border-radius: 9999px;
+    border: none;
+    background: var(--hone-pill-circle-bg);
+    color: var(--hone-pill-circle-fg);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+@media (pointer: coarse) {
+    .hone-pill-btn,
+    .hone-pill-menu-row {
+        min-height: 30px;
+    }
+    .hone-pill-circle-btn {
+        min-width: 28px;
+        min-height: 28px;
+    }
+}
+
+.hone-pill-circle-btn[data-focused="true"] {
+    background: var(--hone-pill-circle-hover-bg);
+    color: var(--hone-pill-circle-hover-fg);
+}
+
+.hone-pill-accordion-btn {
+    margin-right: 1px;
+}
+
+.hone-pill-sub-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--hone-pill-text-muted);
+    padding: 0 4px 0 3px;
+    white-space: nowrap;
+}
+
+/* Morphed Extra-Actions List Menu */
+.hone-pill-menu-view {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    width: 100%;
+}
+
+.hone-pill-menu-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 0 2px 0;
+}
+
+.hone-pill-menu-header-left {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+}
+
+.hone-pill-menu-title {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--hone-pill-text-muted);
+    padding: 0 4px 0 3px;
+    white-space: nowrap;
+}
+
+.hone-pill-menu-scroll {
+    --scrollbar-thumb: var(--hone-pill-scrollbar);
+    --scrollbar-track: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 256px;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+    .hone-pill-menu-scroll {
+        scrollbar-width: auto;
+    }
+    .hone-pill-menu-scroll::-webkit-scrollbar {
+        width: 4px;
+    }
+    .hone-pill-menu-scroll::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    .hone-pill-menu-scroll::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 9999px;
+    }
+}
+
+.hone-pill-menu-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 22px;
+    padding: 4px 7px;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: var(--hone-pill-text);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.hone-pill-menu-row[data-focused="true"] {
+    background: var(--hone-pill-hover-bg);
+    color: var(--hone-pill-text-active);
+}
+
+.hone-pill-menu-row[data-focused="true"] .hone-pill-icon {
+    color: var(--hone-pill-icon-active);
+}
+
+.hone-pill-menu-row[data-focused="true"] .hone-pill-kbd-return {
+    opacity: 1;
+}
+
+.hone-pill-menu-row-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.hone-pill-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1;
+    color: var(--hone-pill-kbd-fg);
+    background-color: var(--hone-pill-kbd-bg);
+    border: 1px solid var(--hone-pill-kbd-border);
+    border-radius: 9999px;
+    padding: 2px 5px;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+}
+
+.hone-pill-kbd-return {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+}
+
+/* Loading Pill View */
+.hone-pill-loading-view {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--hone-pill-text-body);
+}
+
+.hone-pill-loading-text {
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--hone-pill-text-body);
+    line-height: 1;
+    white-space: nowrap;
+    padding-top: 0.5px;
+}
+
+/* ── G5 Helix Globe Orb ── */
+.hone-orb {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: inherit;
+    flex-shrink: 0;
+}
+
+.hone-orb[data-pill] {
+    gap: 7px;
+    height: 30px;
+    padding: 0 11px 0 5px;
+    border-radius: 999px;
+    background: var(--hone-pill-bg, #ffffff);
+    box-shadow:
+        0 0 0 0.5px rgba(0, 0, 0, 0.08),
+        0 1px 2px rgba(0, 0, 0, 0.05),
+        0 2px 4px rgba(0, 0, 0, 0.02);
+}
+
+.hone-orb-pill-label {
+    font-family: "Inter", system-ui, sans-serif;
+    font-size: 11.5px;
+    font-weight: 425;
+    line-height: 1;
+    color: var(--hone-pill-text-muted, #a1a1a1);
+    white-space: nowrap;
+}
+
+.hone-orb-glyph {
+    position: relative;
+    display: block;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    overflow: hidden;
+    contain: strict;
+}
+
+.hone-orb-helix {
+    position: absolute;
+    inset: 0;
+    transform: scale(var(--orb-k, 1));
+}
+
+.hone-orb-dot {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 2px;
+    height: 2px;
+    margin: -1px 0 0 -1px;
+    border-radius: 50%;
+    background: currentColor;
+    will-change: transform, opacity;
+}
+
+.hone-orb-helix[data-variant="G5"] .hone-orb-dot {
+    transform: translate(var(--g0x), var(--g0y));
+    opacity: var(--g0o);
+    animation: hone-orb-globe-breathe 3.6s linear infinite both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .hone-orb-helix[data-variant="G5"] .hone-orb-dot {
+        animation: hone-orb-reduced-pulse 2.2s ease-in-out infinite;
+    }
+}
+
+@keyframes hone-orb-reduced-pulse {
+    0%, 100% {
+        opacity: calc(var(--g0o) * 0.55);
+    }
+    50% {
+        opacity: var(--g0o);
+    }
+}
+
+@keyframes hone-orb-globe-breathe {
+    0% {
+        transform: translate(var(--g0x), var(--g0y));
+        opacity: var(--g0o);
+    }
+    19% {
+        transform: translate(var(--g1x), var(--g1y));
+        opacity: var(--g1o);
+    }
+    25% {
+        transform: translate(var(--g2x), var(--g2y));
+        opacity: var(--g2o);
+    }
+    44% {
+        transform: translate(var(--g3x), var(--g3y));
+        opacity: var(--g3o);
+    }
+    50% {
+        transform: translate(var(--g4x), var(--g4y));
+        opacity: var(--g4o);
+    }
+    69% {
+        transform: translate(var(--g5x), var(--g5y));
+        opacity: var(--g5o);
+    }
+    75% {
+        transform: translate(var(--g6x), var(--g6y));
+        opacity: var(--g6o);
+    }
+    94% {
+        transform: translate(var(--g7x), var(--g7y));
+        opacity: var(--g7o);
+    }
+    100% {
+        transform: translate(var(--g8x), var(--g8y));
+        opacity: var(--g8o);
+    }
+}
+
+/* Morphed Result / Confirm / Grade Picker Card */
+.hone-pill-result-view {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+}
+
+.hone-pill-result-body {
+    --scrollbar-thumb: var(--hone-pill-scrollbar);
+    --scrollbar-track: transparent;
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--hone-pill-text-body);
+    letter-spacing: -0.005em;
+    max-height: 320px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    user-select: text;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+    .hone-pill-result-body {
+        scrollbar-width: auto;
+    }
+    .hone-pill-result-body::-webkit-scrollbar {
+        width: 4px;
+    }
+    .hone-pill-result-body::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    .hone-pill-result-body::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border-radius: 9999px;
+    }
+}
+
+.hone-pill-diff-del {
+    display: inline;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    background: var(--hone-pill-diff-del-bg);
+    color: var(--hone-pill-diff-del-fg);
+    text-decoration: line-through;
+    border-radius: 5px;
+    padding: 0 5px;
+    margin-right: 3px;
+}
+
+.hone-pill-diff-add {
+    display: inline;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    background: var(--hone-pill-diff-add-bg);
+    color: var(--hone-pill-diff-add-fg);
+    font-weight: 500;
+    border-radius: 5px;
+    padding: 0 5px;
+}
+
+.hone-pill-result-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.hone-pill-btn-cancel {
+    padding: 5px 10px;
+    border-radius: 9999px;
+    border: none;
+    background: transparent;
+    color: var(--hone-pill-cancel-fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.hone-pill-btn-apply {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 9999px;
+    border: none;
+    background: var(--hone-pill-apply-bg);
+    color: var(--hone-pill-apply-fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+
+.hone-pill-btn-apply:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.hone-pill-btn-apply-key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    background: var(--hone-pill-apply-key-bg);
+    color: var(--hone-pill-apply-key-fg);
+}
+
+.hone-pill-muted-note {
+    font-size: 12px;
+    color: var(--hone-pill-text-muted);
+    font-style: italic;
 }
 
 /* Shimmer sweep over highlighted text while AI runs */
