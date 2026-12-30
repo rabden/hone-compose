@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { FrostSurface } from "./frost-surface";
+import { GlassSurface } from "./liquid-glass";
 import { useLiquidMorph } from "./use-liquid-morph";
 import type { ProofreadFix, ProofreadIssue } from "./proofread-issues";
 
@@ -22,7 +22,7 @@ export interface SuggestionCardProps {
  * QuillBot-style card anchored under an underlined issue: just the fixes
  * Harper offers (click to apply), plus dictionary/ignore. No error-type
  * header — the options speak for themselves. Rendered as the same Liquid
- * frosted surface as the floating action menu.
+ * Glass surface as the floating action menu.
  */
 export function SuggestionCard({
   issue,
@@ -67,14 +67,26 @@ export function SuggestionCard({
         e.stopPropagation();
       }}
     >
-      <FrostSurface
+      <GlassSurface
         width="100%"
         height="100%"
-        tintOpacity={1}
+        borderRadius={15}
+        tint="auto"
+        tintOpacity={0.88}
+        frost={10}
+        refraction={1}
+        depth={20}
+        dispersion={0.28}
+        saturation={1.2}
+        brightness={1}
         shine={1}
+        lightAngle={0}
         shadow={0.5}
         elasticity={0.3}
         interactive
+        followPointer={false}
+        adaptive={false}
+        intro={false}
         className="hone-pill-glass"
       >
         <div className="hone-pill-clip">
@@ -103,7 +115,7 @@ export function SuggestionCard({
             </FixRow>
           </div>
         </div>
-      </FrostSurface>
+      </GlassSurface>
     </div>
   );
 }

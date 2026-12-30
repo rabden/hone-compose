@@ -13,7 +13,7 @@ import { renderActionIcon } from "@/lib/action-icons";
 import type { ActionHandler } from "./actions";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
-import { FrostSurface } from "./frost-surface";
+import { GlassSurface } from "./liquid-glass";
 import { useLiquidMorph } from "./use-liquid-morph";
 import { Orb } from "./orb";
 
@@ -269,7 +269,10 @@ export function FloatingActionMenu({
 
   useLiquidMorph(shellRef, stageRef, morphKey, isCapsule);
 
-  const glassTintOpacity = 1;
+  const targetRadius = isCapsule ? 9999 : 15;
+  const glassTintOpacity = isCardView ? 0.88 : 0.84;
+  const glassFrost = 10;
+
   return (
     <div
       ref={setShellRef}
@@ -285,14 +288,26 @@ export function FloatingActionMenu({
         left: `${left}px`,
       }}
     >
-      <FrostSurface
+      <GlassSurface
         width="100%"
         height="100%"
+        borderRadius={targetRadius}
+        tint="auto"
         tintOpacity={glassTintOpacity}
+        frost={glassFrost}
+        refraction={1}
+        depth={20}
+        dispersion={0.28}
+        saturation={1.2}
+        brightness={1}
         shine={1}
+        lightAngle={0}
         shadow={0.5}
         elasticity={0.3}
         interactive={!isCardView}
+        followPointer={false}
+        adaptive={false}
+        intro={false}
         className="hone-pill-glass"
       >
         <div className="hone-pill-clip">
@@ -740,7 +755,7 @@ export function FloatingActionMenu({
       )}
           </div>
         </div>
-      </FrostSurface>
+      </GlassSurface>
     </div>
   );
 }
