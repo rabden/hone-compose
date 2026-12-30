@@ -102,8 +102,11 @@ export function FrostSurface({
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0, (now - press.last) / 1000));
       press.last = now;
-      const busy =
-        chase(press.sx, dt) || chase(press.sy, dt) || chase(press.tx, dt) || chase(press.ty, dt);
+      const busyX = chase(press.sx, dt);
+      const busyY = chase(press.sy, dt);
+      const busyTx = chase(press.tx, dt);
+      const busyTy = chase(press.ty, dt);
+      const busy = busyX || busyY || busyTx || busyTy;
       paint();
       press.raf = busy ? requestAnimationFrame(tick) : 0;
     };
@@ -161,8 +164,11 @@ export function FrostSurface({
       const step = (now: number) => {
         const dt = Math.min(0.05, Math.max(0, (now - press.last) / 1000));
         press.last = now;
-        const busy =
-          chase(press.sx, dt) || chase(press.sy, dt) || chase(press.tx, dt) || chase(press.ty, dt);
+        const busyX = chase(press.sx, dt);
+        const busyY = chase(press.sy, dt);
+        const busyTx = chase(press.tx, dt);
+        const busyTy = chase(press.ty, dt);
+        const busy = busyX || busyY || busyTx || busyTy;
         const content = contentRef.current;
         if (content) {
           const moving =
