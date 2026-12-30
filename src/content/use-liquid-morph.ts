@@ -93,16 +93,38 @@ export function useLiquidMorph(
       }
     };
 
+    const measureStage = () => {
+      // The shell animates to the last measured stage box and clips overflow.
+      // offsetWidth can then report that clipped box, which would lock the
+      // shell shut. scrollWidth and the content children keep the natural size.
+      const style = getComputedStyle(stage);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const gap = parseFloat(style.rowGap || style.gap) || 0;
+      let innerW = 0;
+      let innerH = 0;
+      const kids = stage.children;
+      for (let i = 0; i < kids.length; i++) {
+        const child = kids[i] as HTMLElement;
+        innerW = Math.max(innerW, child.offsetWidth, child.scrollWidth);
+        innerH += Math.max(child.offsetHeight, child.scrollHeight);
+        if (i > 0) innerH += gap;
+      }
+      return {
+        nextW: Math.max(stage.offsetWidth, stage.scrollWidth, innerW + padX),
+        nextH: Math.max(stage.offsetHeight, stage.scrollHeight, innerH + padY),
+      };
+    };
+
     const syncTarget = () => {
-      const nextW = stage.offsetWidth;
-      const nextH = stage.offsetHeight;
+      const { nextW, nextH } = measureStage();
       if (!nextW || !nextH) return;
       const nextR = isCapsuleRef.current ? nextH / 2 : 15;
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const springs = springsRef.current;
 
-      // Avoid freezing initial morph bounds to an empty padded box before actions load.
-      if (!initializedRef.current && nextW <= 12 && nextH <= 12) return;
+      // A padded empty stage is about 8px. Never freeze the shell to that box.
+      if (nextW <= 12 || nextH <= 12) return;
 
       if (!initializedRef.current || reducedMotion) {
         initializedRef.current = true;
