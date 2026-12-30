@@ -323,7 +323,7 @@
 .ai-assistant-shadow-root.dark .hone-frost {
     background:
         linear-gradient(180deg, var(--hone-pill-frost-edge) 0%, transparent 42%),
-        rgb(var(--hone-pill-frost) / 0.74);
+        rgb(var(--hone-pill-frost));
 }
 
 .ai-assistant-shadow-root.dark .hone-pill-shell {
@@ -373,7 +373,7 @@
     overflow: visible;
     background:
         linear-gradient(180deg, var(--hone-pill-frost-edge) 0%, transparent 42%),
-        rgb(var(--hone-pill-frost) / var(--hone-frost-tint, 0.7));
+        rgb(var(--hone-pill-frost) / var(--hone-frost-tint, 1));
     -webkit-backdrop-filter: blur(32px) saturate(1.7);
     backdrop-filter: blur(32px) saturate(1.7);
     box-shadow:
@@ -389,7 +389,7 @@
     inset: 0;
     border-radius: inherit;
     pointer-events: none;
-    opacity: 0.16;
+    opacity: 0.22;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='80' height='80' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
     background-size: 80px 80px;
     mix-blend-mode: overlay;

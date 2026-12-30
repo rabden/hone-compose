@@ -70,7 +70,7 @@ export function SuggestionCard({
       <FrostSurface
         width="100%"
         height="100%"
-        tintOpacity={0.78}
+        tintOpacity={1}
         shine={1}
         shadow={0.5}
         elasticity={0.3}
