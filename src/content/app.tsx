@@ -1831,8 +1831,6 @@ export default function App({
           menuRef={menuRef}
           top={menuPos.top}
           left={menuPos.left}
-          shortcut={dropdownShortcut}
-          quickShortcut={shortcut}
           actions={actions}
           menuView={effectiveMenuView}
           onSetMenuView={handleSetMenuView}

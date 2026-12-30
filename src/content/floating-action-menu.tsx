@@ -3,7 +3,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,6 +14,7 @@ import type { ActionHandler } from "./actions";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { GlassSurface } from "./liquid-glass";
+import { useLiquidMorph } from "./use-liquid-morph";
 import { Orb } from "./orb";
 
 export type MenuView = "main" | "tone" | "length" | "menu";
@@ -26,21 +26,10 @@ export type MenuItem =
   | { type: "open_length" }
   | { type: "back"; target: "main"; restoreFocusId?: "open_menu" | "open_tone" | "open_length" };
 
-interface ShortcutBadge {
-  key: string;
-  ctrl: boolean;
-  alt: boolean;
-  shift: boolean;
-  meta?: boolean;
-  action?: string;
-}
-
 export interface FloatingActionMenuProps {
   menuRef: RefObject<HTMLDivElement | null>;
   top: number;
   left: number;
-  shortcut: ShortcutBadge | null;
-  quickShortcut: ShortcutBadge | null;
   actions: ActionHandler[];
   menuView: MenuView;
   onSetMenuView: (view: MenuView, focusIdx?: number) => void;
@@ -98,16 +87,6 @@ function getStripLabel(action: ActionHandler): string {
   return action.name;
 }
 
-function formatShortcut(s: ShortcutBadge): string {
-  const parts: string[] = [];
-  if (s.meta) parts.push("⌘");
-  if (s.ctrl) parts.push("⌃");
-  if (s.alt) parts.push("⌥");
-  if (s.shift) parts.push("⇧");
-  if (s.key) parts.push(s.key.length === 1 ? s.key.toUpperCase() : s.key);
-  return parts.join("");
-}
-
 function PaletteIcon() {
   return (
     <svg
@@ -150,149 +129,10 @@ function RulerIcon() {
   );
 }
 
-interface MorphSpring {
-  value: number;
-  speed: number;
-  target: number;
-}
-
-const SIZE_SPRING = { response: 0.28, damping: 0.82, threshold: 0.25 };
-const RADIUS_SPRING = { response: 0.24, damping: 0.9, threshold: 0.05 };
-
-function chaseSpring(
-  s: MorphSpring,
-  target: number,
-  { response, damping, threshold }: { response: number; damping: number; threshold: number },
-  dt: number,
-): boolean {
-  const rate = (2 * Math.PI) / response;
-  const away = s.value - target;
-  const firm = Math.exp(-rate * damping * dt);
-  s.target = target;
-  if (damping >= 1) {
-    const push = s.speed + rate * away;
-    const left = firm * (away + push * dt);
-    s.value = target + left;
-    s.speed = firm * push - rate * left;
-  } else {
-    const swing = rate * Math.sqrt(1 - damping * damping);
-    const push = (s.speed + damping * rate * away) / swing;
-    const cos = Math.cos(swing * dt);
-    const sin = Math.sin(swing * dt);
-    const left = firm * (away * cos + push * sin);
-    s.value = target + left;
-    s.speed = firm * swing * (push * cos - away * sin) - damping * rate * left;
-  }
-  if (Math.hypot(s.value - target, (damping * s.speed * response) / Math.PI) < threshold) {
-    s.value = target;
-    s.speed = 0;
-    return false;
-  }
-  return true;
-}
-
-function useLiquidMorph(
-  shellRef: RefObject<HTMLDivElement | null>,
-  stageRef: RefObject<HTMLDivElement | null>,
-  morphKey: string,
-  isCapsule: boolean,
-) {
-  const initializedRef = useRef(false);
-  const isCapsuleRef = useRef(isCapsule);
-  const rafRef = useRef<number | null>(null);
-  const lastTimeRef = useRef(0);
-  const springsRef = useRef<{ w: MorphSpring; h: MorphSpring; r: MorphSpring }>({
-    w: { value: 0, speed: 0, target: 0 },
-    h: { value: 0, speed: 0, target: 0 },
-    r: { value: 15, speed: 0, target: 15 },
-  });
-
-  useLayoutEffect(() => {
-    isCapsuleRef.current = isCapsule;
-  }, [isCapsule]);
-
-  useLayoutEffect(() => {
-    const shell = shellRef.current;
-    const stage = stageRef.current;
-    if (!shell || !stage) return;
-
-    const apply = (w: number, h: number, r: number) => {
-      shell.style.width = `${w.toFixed(2)}px`;
-      shell.style.height = `${h.toFixed(2)}px`;
-      shell.style.borderRadius = `${r.toFixed(2)}px`;
-    };
-
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0, (now - lastTimeRef.current) / 1000));
-      lastTimeRef.current = now;
-      const springs = springsRef.current;
-      const busyW = chaseSpring(springs.w, springs.w.target, SIZE_SPRING, dt);
-      const busyH = chaseSpring(springs.h, springs.h.target, SIZE_SPRING, dt);
-      const busyR = chaseSpring(springs.r, springs.r.target, RADIUS_SPRING, dt);
-      apply(Math.max(1, springs.w.value), Math.max(1, springs.h.value), Math.max(0, springs.r.value));
-      if (busyW || busyH || busyR) {
-        rafRef.current = requestAnimationFrame(tick);
-      } else {
-        rafRef.current = null;
-      }
-    };
-
-    const syncTarget = () => {
-      const nextW = stage.offsetWidth;
-      const nextH = stage.offsetHeight;
-      if (!nextW || !nextH) return;
-      const nextR = isCapsuleRef.current ? Math.min(nextH / 2, 16) : 15;
-      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const springs = springsRef.current;
-
-      if (!initializedRef.current || reducedMotion) {
-        initializedRef.current = true;
-        if (rafRef.current !== null) {
-          cancelAnimationFrame(rafRef.current);
-          rafRef.current = null;
-        }
-        springs.w = { value: nextW, speed: 0, target: nextW };
-        springs.h = { value: nextH, speed: 0, target: nextH };
-        springs.r = { value: nextR, speed: 0, target: nextR };
-        apply(nextW, nextH, nextR);
-        return;
-      }
-
-      springs.w.target = nextW;
-      springs.h.target = nextH;
-      springs.r.target = nextR;
-
-      if (rafRef.current === null) {
-        lastTimeRef.current = performance.now();
-        rafRef.current = requestAnimationFrame(tick);
-      }
-    };
-
-    syncTarget();
-    const ro = new ResizeObserver(syncTarget);
-    ro.observe(stage);
-
-    return () => {
-      ro.disconnect();
-    };
-  }, [shellRef, stageRef, morphKey, isCapsule]);
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, []);
-}
-
 export function FloatingActionMenu({
   menuRef,
   top,
   left,
-  shortcut,
-  quickShortcut,
   actions,
   menuView,
   onSetMenuView,
@@ -429,7 +269,9 @@ export function FloatingActionMenu({
 
   useLiquidMorph(shellRef, stageRef, morphKey, isCapsule);
 
-  const targetRadius = isCapsule ? 16 : 15;
+  const targetRadius = isCapsule ? 9999 : 15;
+  const glassTintOpacity = isCardView ? 0.88 : 0.84;
+  const glassFrost = 10;
 
   return (
     <div
@@ -451,16 +293,17 @@ export function FloatingActionMenu({
         height="100%"
         borderRadius={targetRadius}
         tint="auto"
-        tintOpacity={0.9}
-        frost={14}
-        refraction={0.75}
-        depth={16}
-        dispersion={0.12}
+        tintOpacity={glassTintOpacity}
+        frost={glassFrost}
+        refraction={1}
+        depth={20}
+        dispersion={0.28}
         saturation={1.2}
-        shine={0.85}
+        brightness={1}
+        shine={1}
         lightAngle={0}
         shadow={0.5}
-        elasticity={0.25}
+        elasticity={0.3}
         interactive={!isCardView}
         followPointer={false}
         adaptive={false}
@@ -668,11 +511,6 @@ export function FloatingActionMenu({
                 {hasStripActions ? "Back" : "More actions"}
               </span>
             </div>
-            {shortcut?.key ? (
-              <span className="hone-pill-kbd tabular-nums">
-                {formatShortcut(shortcut)}
-              </span>
-            ) : null}
           </div>
 
           <div ref={menuScrollRef} className="hone-pill-menu-scroll">
@@ -681,8 +519,6 @@ export function FloatingActionMenu({
                 (item) => item.type === "action" && item.action.id === ca.id,
               );
               const isFocused = focusedActionIdx === idx;
-              const actionShortcut =
-                quickShortcut?.action === ca.id ? quickShortcut : ca.shortcut;
               return (
                 <MenuListRow
                   key={ca.id}
@@ -693,7 +529,6 @@ export function FloatingActionMenu({
                     color: ca.color || undefined,
                   })}
                   label={ca.name}
-                  shortcut={actionShortcut}
                   onFocus={() => {
                     if (idx >= 0) onFocusAction(idx);
                   }}
@@ -930,7 +765,6 @@ function MenuListRow({
   focused,
   icon,
   label,
-  shortcut,
   onFocus,
   onSelect,
 }: {
@@ -938,13 +772,6 @@ function MenuListRow({
   focused: boolean;
   icon: ReactNode;
   label: string;
-  shortcut?: {
-    key: string;
-    ctrl: boolean;
-    alt: boolean;
-    shift: boolean;
-    meta?: boolean;
-  } | null;
   onFocus: () => void;
   onSelect: () => void;
 }) {
@@ -963,15 +790,6 @@ function MenuListRow({
         <span className="hone-pill-icon">{icon}</span>
         <span className="truncate">{label}</span>
       </span>
-      {focused ? (
-        <span className="hone-pill-kbd hone-pill-kbd-return" aria-hidden="true">
-          ↵
-        </span>
-      ) : shortcut?.key ? (
-        <span className="hone-pill-kbd tabular-nums">
-          {formatShortcut(shortcut)}
-        </span>
-      ) : null}
     </button>
   );
 }
