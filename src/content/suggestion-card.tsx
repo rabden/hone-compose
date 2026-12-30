@@ -72,8 +72,8 @@ export function SuggestionCard({
         height="100%"
         borderRadius={15}
         tint="auto"
-        tintOpacity={0.88}
-        frost={10}
+        tintOpacity={0.98}
+        frost={18}
         refraction={1}
         depth={20}
         dispersion={0.28}

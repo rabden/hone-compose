@@ -270,8 +270,8 @@ export function FloatingActionMenu({
   useLiquidMorph(shellRef, stageRef, morphKey, isCapsule);
 
   const targetRadius = isCapsule ? 9999 : 15;
-  const glassTintOpacity = isCardView ? 0.88 : 0.84;
-  const glassFrost = 10;
+  const glassTintOpacity = 0.98;
+  const glassFrost = 18;
 
   return (
     <div
