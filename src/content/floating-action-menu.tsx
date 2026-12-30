@@ -269,7 +269,7 @@ export function FloatingActionMenu({
 
   useLiquidMorph(shellRef, stageRef, morphKey, isCapsule);
 
-  const glassTintOpacity = isCardView ? 0.88 : 0.84;
+  const glassTintOpacity = isCardView ? 0.76 : 0.68;
   return (
     <div
       ref={setShellRef}

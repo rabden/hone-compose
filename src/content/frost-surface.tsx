@@ -54,7 +54,7 @@ export function FrostSurface({
   children,
   width = "100%",
   height = "100%",
-  tintOpacity = 0.84,
+  tintOpacity = 0.7,
   shine = 1,
   shadow = 0.5,
   elasticity = 0.3,

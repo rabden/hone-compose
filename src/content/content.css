@@ -135,12 +135,10 @@
 
 @keyframes hone-fade-in {
     from {
-        opacity: 0;
         transform: translateY(4px) scale(0.98);
     }
     to {
-        opacity: 1;
-        transform: translateY(0) scale(1);
+        transform: none;
     }
 }
 
@@ -322,6 +320,12 @@
     }
 }
 
+.ai-assistant-shadow-root.dark .hone-frost {
+    background:
+        linear-gradient(180deg, var(--hone-pill-frost-edge) 0%, transparent 42%),
+        rgb(var(--hone-pill-frost) / 0.74);
+}
+
 .ai-assistant-shadow-root.dark .hone-pill-shell {
     --hone-pill-bg: rgba(22, 24, 29, 0.72);
     --hone-pill-text: rgba(255, 255, 255, 0.88);
@@ -369,12 +373,27 @@
     overflow: visible;
     background:
         linear-gradient(180deg, var(--hone-pill-frost-edge) 0%, transparent 42%),
-        rgb(var(--hone-pill-frost) / var(--hone-frost-tint, 0.84));
+        rgb(var(--hone-pill-frost) / var(--hone-frost-tint, 0.7));
+    -webkit-backdrop-filter: blur(32px) saturate(1.7);
+    backdrop-filter: blur(32px) saturate(1.7);
     box-shadow:
         inset 0 1px 0 var(--hone-pill-frost-edge),
         inset 0 -1px 0 color-mix(in srgb, var(--hone-pill-shadow) 35%, transparent),
         0 1px 2px color-mix(in srgb, var(--hone-pill-shadow) 70%, transparent),
         0 12px 32px var(--hone-pill-shadow);
+}
+
+.hone-frost::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0.16;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='80' height='80' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+    background-size: 80px 80px;
+    mix-blend-mode: overlay;
+    z-index: 0;
 }
 
 .hone-frost-content {
@@ -446,7 +465,7 @@
     padding: 4px;
     width: max-content;
     max-width: calc(100vw - 16px);
-    will-change: opacity, transform, filter;
+    will-change: transform;
 }
 
 .hone-pill-stage.is-menu {
@@ -478,14 +497,10 @@
 
 @keyframes hone-pill-stage-enter {
     from {
-        opacity: 0;
         transform: scale(0.95);
-        filter: blur(4px);
     }
     to {
-        opacity: 1;
-        transform: scale(1);
-        filter: blur(0);
+        transform: none;
     }
 }
 
@@ -502,6 +517,11 @@
     .hone-frost {
         background: Canvas;
         box-shadow: none;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+    }
+    .hone-frost::before {
+        display: none;
     }
 }
 
