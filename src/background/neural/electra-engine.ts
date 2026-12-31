@@ -8,8 +8,6 @@ import { hasConsecutiveSpellingErrors, type ProofreadFix, type ProofreadIssue } 
 import { CompactSymSpell } from "./symspell";
 import { WordPieceTokenizer } from "./wordpiece";
 
-/** Calibrated on W&I+LOCNESS in Markview (`neural.rs`): 76.2% precision, 53.9% F0.5. */
-const GRAMMAR_THRESHOLD = 0.7;
 const PROPER_NOUN_SPELL_THRESHOLD = 0.55;
 const LOWER_SPELL_THRESHOLD = 0.25;
 const MAX_RERANK_BUDGET = 2;
@@ -105,6 +103,12 @@ export function deterministicGrammarFix(
     }
   }
   if (nextWord) {
+    // Pronunciation of all-caps acronyms (e.g. MSF, FPS, SQL, URL, API's) cannot be inferred from spelling.
+    const nextStem = nextWord.split(/['\u2019]/, 1)[0];
+    if (nextStem.length >= 2 && /^[A-Z]+$/.test(nextStem)) return null;
+    // Sentence-mid uppercase "A" following a lowercase word is typically a label/identifier (e.g. "person A on").
+    if (word === "A" && prevWord && prevWord[0] >= "a" && prevWord[0] <= "z") return null;
+
     const nextLower = nextWord.toLowerCase();
     const first = nextLower[0] ?? "";
     const isAsciiLetter = first >= "a" && first <= "z";
@@ -230,7 +234,6 @@ export class ElectraEngine {
     spanStart: number,
     spanEnd: number,
     candidates: ProofreadFix[],
-    maxAcceptProb?: number,
   ): Promise<ProofreadFix[]> {
     if (candidates.length === 0) return candidates;
     // Slice enclosing sentence so batched reranking stays tiny and fast.
@@ -255,7 +258,7 @@ export class ElectraEngine {
     const relStart = spanStart - sentStart;
     const relEnd = spanEnd - sentStart;
     if (sent.length > MAX_RERANK_SENT_LEN || relEnd > sent.length) {
-      return maxAcceptProb !== undefined ? [] : candidates;
+      return candidates;
     }
 
     const encs = candidates.map((fix) =>
@@ -279,9 +282,9 @@ export class ElectraEngine {
     }
 
     const probsFlat = await this.runBatch(batch, maxLen, flatIds, flatMask, flatTypes);
-    if (!probsFlat) return maxAcceptProb !== undefined ? [] : candidates;
+    if (!probsFlat) return candidates;
 
-    const scored: { combined: number; localMax: number; fix: ProofreadFix }[] = [];
+    const scored: { combined: number; fix: ProofreadFix }[] = [];
     for (let b = 0; b < batch; b++) {
       const base = b * maxLen;
       const enc = encs[b];
@@ -302,17 +305,9 @@ export class ElectraEngine {
       }
       const meanP = cnt > 0 ? sumP / cnt : 0.5;
       const combined = localMax * 0.7 + meanP * 0.25 + b * 0.04;
-      scored.push({ combined, localMax, fix: candidates[b] });
+      scored.push({ combined, fix: candidates[b] });
     }
     scored.sort((a, b) => a.combined - b.combined);
-
-    if (maxAcceptProb !== undefined) {
-      const cap = Math.min(maxAcceptProb, 0.35);
-      return scored
-        .filter((s) => s.localMax < cap)
-        .slice(0, 3)
-        .map((s) => s.fix);
-    }
     return scored.map((s) => s.fix);
   }
 
@@ -511,36 +506,12 @@ export class ElectraEngine {
             fixes: det.fixes,
             contextHash: hash,
           });
-        } else if (
-          !isUserWord &&
-          maxProb >= GRAMMAR_THRESHOLD &&
-          !(nextWord && nextWord.toLowerCase() === span.text.toLowerCase() && span.text.length >= 2)
-        ) {
-          const hash = stableContextHash("neural:grammar", text, span.start, span.end);
-          if (isIgnored(hash)) continue;
-          let fixes: ProofreadFix[] = [];
-          if (rerankBudget > 0 && span.text.length >= 2) {
-            const { fixes: cands } = this.symspell.suggestFastContextual(
-              span.text,
-              prevSpan?.text,
-              nextSpan?.text,
-              4,
-            );
-            if (cands.length > 0) {
-              rerankBudget--;
-              fixes = await this.rerankCandidates(text, span.start, span.end, cands, 0.35);
-            }
-          }
-          issues.push({
-            start: span.start,
-            end: span.end,
-            kind: "grammar",
-            category: "Grammar",
-            message: `Check \u201C${span.text}\u201D in this context.`,
-            fixes,
-            contextHash: hash,
-          });
         }
+        // Generic `neural:grammar` flags (actionless "Check ... in this context."
+        // and blind SymSpell edit-1 reranking on known words) are intentionally
+        // disabled: the 14M binary token detector fires frequently on valid words
+        // after missing commas or informal phrasing and mis-scores closed
+        // confusion-set pairs (e.g. "weather" -> "whether" in "all weather.").
       }
     }
 
