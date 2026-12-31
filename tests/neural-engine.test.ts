@@ -294,6 +294,8 @@ test("ElectraEngine separates ignore hashes, honors punctuation boundaries, excl
     ["a apple", "an"],
     ["an cat", "a"],
     ["A apple", "An"],
+    ["hello\n\nA apple.", "An"],
+    ["hello\nA apple.", "An"],
     ["hello hello", ""],
   ] as const) {
     const grammarIssues = (await engine.check(phrase)).filter((i) => i.kind === "grammar");

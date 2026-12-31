@@ -92,6 +92,7 @@ export function deterministicGrammarFix(
   word: string,
   prevWord?: string,
   nextWord?: string,
+  prevSameLine = true,
 ): { message: string; fixes: ProofreadFix[] } | null {
   const lower = word.toLowerCase();
   if (prevWord) {
@@ -106,8 +107,8 @@ export function deterministicGrammarFix(
     // Pronunciation of all-caps acronyms (e.g. MSF, FPS, SQL, URL, API's) cannot be inferred from spelling.
     const nextStem = nextWord.split(/['\u2019]/, 1)[0];
     if (nextStem.length >= 2 && /^[A-Z]+$/.test(nextStem)) return null;
-    // Sentence-mid uppercase "A" following a lowercase word is typically a label/identifier (e.g. "person A on").
-    if (word === "A" && prevWord && prevWord[0] >= "a" && prevWord[0] <= "z") return null;
+    // Sentence-mid uppercase "A" following a lowercase word on the same line is typically a label/identifier (e.g. "person A on").
+    if (prevSameLine && word === "A" && prevWord && prevWord[0] >= "a" && prevWord[0] <= "z") return null;
 
     const nextLower = nextWord.toLowerCase();
     const first = nextLower[0] ?? "";
@@ -451,7 +452,9 @@ export class ElectraEngine {
       const maxProb = wordProbs[wi];
       const prevSpan = wi > 0 ? wordSpans[wi - 1] : undefined;
       const nextSpan = wi + 1 < wordSpans.length ? wordSpans[wi + 1] : undefined;
-      const prevGapOk = !!prevSpan && /^\s+$/.test(text.slice(prevSpan.end, span.start));
+      const prevGap = prevSpan ? text.slice(prevSpan.end, span.start) : "";
+      const prevGapOk = !!prevSpan && /^\s+$/.test(prevGap);
+      const prevSameLine = prevGapOk && !/[\r\n]/.test(prevGap);
       const nextGapOk = !!nextSpan && /^\s+$/.test(text.slice(span.end, nextSpan.start));
       const prevWord = prevGapOk ? prevSpan.text : undefined;
       const nextWord = nextGapOk ? nextSpan.text : undefined;
@@ -490,7 +493,7 @@ export class ElectraEngine {
           });
         }
       } else {
-        const det = deterministicGrammarFix(span.text, prevWord, nextWord);
+        const det = deterministicGrammarFix(span.text, prevWord, nextWord, prevSameLine);
         if (det) {
           const isDeleteRepeat = det.fixes[0]?.replacement === "";
           const ruleId = isDeleteRepeat ? "det:repeat" : "det:a_an";
