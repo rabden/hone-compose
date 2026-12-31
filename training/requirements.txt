@@ -1,0 +1,16 @@
+# Core T1-Plus training, evaluation, and ONNX export dependencies
+torch>=2.4.0,<2.7.0
+transformers>=4.46.0,<5.0.0
+datasets>=3.0.0,<4.0.0
+numpy>=1.26.0,<2.3.0
+scipy>=1.13.0,<2.0.0
+tqdm>=4.66.0,<5.0.0
+onnx>=1.16.0,<1.19.0
+onnxruntime>=1.19.0,<1.22.0
+
+# Optional linguistic annotations (training-only auxiliary syntax heads)
+spacy>=3.7.5,<3.9.0
+errant>=3.0.0,<4.0.0
+
+# Optional high-throughput 3-teacher distillation backend (install on CUDA GPU host only):
+# pip install "vllm>=0.6.4,<0.9.0"
