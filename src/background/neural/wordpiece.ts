@@ -57,6 +57,8 @@ function normalizeUncased(raw: string): string {
   }
   if (pureAscii) return raw.toLowerCase();
   return raw
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();

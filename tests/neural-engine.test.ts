@@ -38,6 +38,7 @@ const SAMPLE_FREQ = [
   "save 45000000",
   "safe 40000000",
   "do 80000000",
+  "an 1000000000",
 ].join("\n");
 
 const SAMPLE_BIGRAM = [
@@ -85,17 +86,40 @@ test("WordPieceTokenizer tracks exact UTF-16 offsets across emoji and punctuatio
   assert.equal(text.slice(enc.offsetStarts[cafeIdx], enc.offsetEnds[cafeIdx]), "Café");
 });
 
-test("deterministicGrammarFix handles a/an exceptions and repeated words", () => {
+test("WordPieceTokenizer normalizes curly apostrophes and smart quotes with exact UTF-16 offsets", () => {
+  const vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "'", "\"", "don", "t", "hello", "world"].join("\n");
+  const tok = new WordPieceTokenizer(vocab, 64);
+  const text = "\u201Chello\u201D don\u2019t \u2018world\u2019";
+  const enc = tok.encode(text);
+  const ids = Array.from(enc.inputIds);
+
+  // [CLS], ", hello, ", don, ', t, ', world, ', [SEP]
+  assert.deepEqual(ids, [2n, 5n, 8n, 5n, 6n, 4n, 7n, 4n, 9n, 4n, 3n]);
+  assert.equal(text.slice(enc.offsetStarts[1], enc.offsetEnds[1]), "\u201C");
+  assert.equal(text.slice(enc.offsetStarts[2], enc.offsetEnds[2]), "hello");
+  assert.equal(text.slice(enc.offsetStarts[3], enc.offsetEnds[3]), "\u201D");
+  assert.equal(text.slice(enc.offsetStarts[5], enc.offsetEnds[5]), "\u2019");
+  assert.equal(text.slice(enc.offsetStarts[7], enc.offsetEnds[7]), "\u2018");
+  assert.equal(text.slice(enc.offsetStarts[8], enc.offsetEnds[8]), "world");
+  assert.equal(text.slice(enc.offsetStarts[9], enc.offsetEnds[9]), "\u2019");
+});
+
+test("deterministicGrammarFix handles a/an exceptions, acronyms, labels, and repeated words", () => {
   assert.equal(deterministicGrammarFix("a", undefined, "apple")?.fixes[0]?.replacement, "an");
   assert.equal(deterministicGrammarFix("A", undefined, "apple")?.fixes[0]?.replacement, "An");
   assert.equal(deterministicGrammarFix("an", undefined, "cat")?.fixes[0]?.replacement, "a");
   assert.equal(deterministicGrammarFix("an", undefined, "hour"), null);
   assert.equal(deterministicGrammarFix("a", undefined, "university"), null);
+  assert.equal(deterministicGrammarFix("an", undefined, "MSF"), null);
+  assert.equal(deterministicGrammarFix("an", undefined, "FPS"), null);
+  assert.equal(deterministicGrammarFix("an", undefined, "API's"), null);
+  assert.equal(deterministicGrammarFix("A", "person", "on"), null);
+  assert.equal(deterministicGrammarFix("A", "asks", "about"), null);
   assert.equal(deterministicGrammarFix("the", "the", "dog")?.fixes[0]?.replacement, "");
   assert.equal(deterministicGrammarFix("that", "that", "works"), null);
 });
 
-test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, ignores, and disposes tensors", async () => {
+test("ElectraEngine suppresses generic neural grammar flags while preserving spelling, deterministic grammar, ignores, and tensor disposal", async () => {
   const bin = buildSymSpellBinary(SAMPLE_FREQ, SAMPLE_BIGRAM);
   const symspell = new CompactSymSpell(bin);
   const vocab = [
@@ -115,8 +139,8 @@ test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, i
       for (let b = 0; b < batch; b++) {
         for (let i = 0; i < seqLen; i++) {
           const id = Number(ids[b * seqLen + i]);
-          // Flag "safe" (id=7) with high error prob (softmax ~0.92), everything else clean (~0.02).
-          const isBad = id === 7;
+          // Flag "i" (id=4, no neighbor) and "safe" (id=7, neighbor "save") with high error prob (~0.92).
+          const isBad = id === 4 || id === 7;
           logits[(b * seqLen + i) * 2] = isBad ? -1.2 : 2.0;
           logits[(b * seqLen + i) * 2 + 1] = isBad ? 1.2 : -2.0;
         }
@@ -150,13 +174,13 @@ test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, i
 
   const text = "I want to safe teh a apple.";
   const issues = await engine.check(text);
-  assert.ok(runs >= 2, "Expected base pass + batched rerank pass");
+  assert.equal(runs, 1, "Expected single base pass with no blind grammar reranking on known words");
   assert.ok(disposed > 0, "Expected tensors to be disposed");
 
-  const safeIssue = issues.find((i) => text.slice(i.start, i.end) === "safe");
-  assert.ok(safeIssue, "Expected neural grammar flag on 'safe'");
-  assert.equal(safeIssue.kind, "grammar");
-  assert.equal(safeIssue.fixes[0]?.replacement, "save");
+  // Neither high-probability known word emits an actionless or SymSpell-guessed blue underline.
+  assert.equal(issues.some((i) => text.slice(i.start, i.end) === "I"), false);
+  assert.equal(issues.some((i) => text.slice(i.start, i.end) === "safe"), false);
+  assert.equal(issues.some((i) => i.kind === "grammar" && i.fixes.length === 0), false);
 
   const tehIssue = issues.find((i) => text.slice(i.start, i.end) === "teh");
   assert.ok(tehIssue, "Expected spelling flag on 'teh'");
@@ -165,6 +189,7 @@ test("ElectraEngine detects spelling, deterministic grammar, reranked grammar, i
 
   const aIssue = issues.find((i) => text.slice(i.start, i.end) === "a");
   assert.ok(aIssue, "Expected deterministic a/an flag on 'a'");
+  assert.equal(aIssue.kind, "grammar");
   assert.equal(aIssue.fixes[0]?.replacement, "an");
 
   // Persistent ignore hash filters the ignored issue cleanly.
@@ -238,26 +263,45 @@ test("ElectraEngine separates ignore hashes, honors punctuation boundaries, excl
   assert.equal(repeatIssues.length, 1);
   assert.equal(repeatIssues[0].fixes[0]?.replacement, "");
 
-  // 3. Adding "Acme" clears its underline completely instead of flipping to grammar
+  // 3. Text beyond 510 WordPiece tokens still scores and maps capitalized unknown "Acme" past token 511
+  const prefix = "hello ".repeat(530); // >530 tokens
+  const longText = `${prefix}Acme.`;
+  const longIssues = await engine.check(longText);
+  const tailIssue = longIssues.find((i) => longText.slice(i.start, i.end) === "Acme");
+  assert.ok(tailIssue, "Expected error past token 510 to be scored and mapped");
+  assert.equal(tailIssue.kind, "spelling");
+  assert.equal(tailIssue.start, prefix.length);
+  assert.equal(tailIssue.end, prefix.length + 4);
+
+  // 4. Adding "Acme" clears its underline completely instead of flipping to grammar
   const acmeText = "Acme works.";
   assert.equal((await engine.check(acmeText))[0]?.kind, "spelling");
   engine.addWord("Acme");
   assert.equal((await engine.check(acmeText)).length, 0);
-
-  // 4. Text beyond 510 WordPiece tokens still detects "safe" past token 511
-  const prefix = "hello ".repeat(530); // >530 tokens
-  const longText = `${prefix}safe.`;
-  const longIssues = await engine.check(longText);
-  const tailIssue = longIssues.find((i) => longText.slice(i.start, i.end) === "safe");
-  assert.ok(tailIssue, "Expected error past token 510 to be scored and mapped");
-  assert.equal(tailIssue.start, prefix.length);
-  assert.equal(tailIssue.end, prefix.length + 4);
 
   // 5. Long unbroken token runs in linear time (no O(n^2) backward scans)
   const t0 = performance.now();
   await engine.check("q".repeat(8000));
   const elapsedMs = performance.now() - t0;
   assert.ok(elapsedMs < 250, `Expected linear-time chunking on 8000-char token, took ${elapsedMs}ms`);
+
+  // 6. All-caps acronyms and mid-sentence label "A" produce zero grammar issues end-to-end.
+  for (const phrase of ["an MSF server", "an FPS drop", "person A on the phone", "asks A about it"]) {
+    const grammarIssues = (await engine.check(phrase)).filter((i) => i.kind === "grammar");
+    assert.equal(grammarIssues.length, 0, `Expected 0 grammar issues for "${phrase}"`);
+  }
+  for (const [phrase, expected] of [
+    ["a apple", "an"],
+    ["an cat", "a"],
+    ["A apple", "An"],
+    ["hello\n\nA apple.", "An"],
+    ["hello\nA apple.", "An"],
+    ["hello hello", ""],
+  ] as const) {
+    const grammarIssues = (await engine.check(phrase)).filter((i) => i.kind === "grammar");
+    assert.equal(grammarIssues.length, 1, `Expected 1 grammar issue for "${phrase}"`);
+    assert.equal(grammarIssues[0].fixes[0]?.replacement, expected);
+  }
 });
 
 test("getAnthropicMaxTokens preserves model-specific output ceilings", () => {
